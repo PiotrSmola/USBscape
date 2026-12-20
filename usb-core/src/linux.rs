@@ -1,0 +1,211 @@
+use super::*;
+use serde_json::Value;
+use std::{fs, os::unix::fs::MetadataExt, path::Path};
+
+fn read(p: &Path, key: &str) -> String {
+    fs::read_to_string(p.join(key))
+        .unwrap_or_default()
+        .trim()
+        .into()
+}
+fn ports(p: &Path) -> u8 {
+    read(p, "maxchild").parse().unwrap_or(0)
+}
+pub(super) fn bus(b: &nusb::BusInfo) -> (String, u8, bool) {
+    let p = b
+        .sysfs_path()
+        .canonicalize()
+        .unwrap_or_else(|_| b.sysfs_path().into());
+    let fast = read(&p, "speed").parse::<u32>().unwrap_or_default() > 480;
+    let host = p.parent().unwrap_or(&p);
+    (
+        format!("{}#{}", host.display(), if fast { "ss" } else { "hs" }),
+        ports(&p),
+        fast,
+    )
+}
+pub(super) fn owner(d: &DeviceInfo) -> String {
+    d.sysfs_path()
+        .canonicalize()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into()
+}
+pub(super) fn port_count(d: &DeviceInfo) -> u8 {
+    ports(d.sysfs_path())
+}
+pub(super) fn enrich(d: &DeviceInfo, dev: &mut Device, id: &mut Identity, facts: &mut Details) {
+    let p = d.sysfs_path();
+    let descriptors = fs::read(p.join("descriptors")).unwrap_or_default();
+    if let Some(header) = descriptors.get(..18) {
+        dev.descriptor = header.to_vec();
+        facts.config = descriptors[18..].iter().take(16384).copied().collect();
+    }
+    if read(p, "speed") == "20000" {
+        dev.speed = Speed::Dual;
+    }
+    facts.power_ma = read(p, "bMaxPower")
+        .trim_end_matches("mA")
+        .trim()
+        .parse()
+        .ok();
+    for entry in fs::read_dir(p).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if let Ok(driver) = fs::read_link(path.join("driver"))
+            && let Some(s) = driver.file_name()
+        {
+            let driver = s.to_string_lossy();
+            if !id.driver.is_empty() {
+                id.driver.push_str(", ")
+            }
+            id.driver.push_str(&driver);
+        }
+        for item in fs::read_dir(path).into_iter().flatten().flatten() {
+            if item.file_name().to_string_lossy().starts_with("tty") {
+                id.interfaces
+                    .push(item.file_name().to_string_lossy().into());
+            }
+        }
+    }
+}
+fn attr<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+fn protected(path: &str) -> bool {
+    !["/media/", "/mnt/", "/run/media/"]
+        .iter()
+        .any(|base| path.starts_with(base))
+}
+pub(super) fn blocks() -> io::Result<Vec<Block>> {
+    let output = Command::new("lsblk")
+        .args([
+            "--json",
+            "--bytes",
+            "--output",
+            "NAME,TYPE,TRAN,RO,FSTYPE,LABEL,UUID,MOUNTPOINTS,PATH,MAJ:MIN,LOG-SEC,SERIAL",
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other("lsblk"));
+    }
+    let data: Value = serde_json::from_slice(&output.stdout)?;
+    let mut result = vec![];
+    for disk in list(&data["blockdevices"]).filter(|d| d["tran"] == "usb" && d["type"] == "disk") {
+        let path = Path::new("/sys/class/block")
+            .join(attr(disk, "name"))
+            .canonicalize()?;
+        let Some(usb) = path
+            .ancestors()
+            .find(|p| p.join("idVendor").is_file() && p.join("idProduct").is_file())
+        else {
+            continue;
+        };
+        let mut b = Block {
+            owner: usb.to_string_lossy().into(),
+            disk: attr(disk, "path").into(),
+            mounts: vec![],
+            protected: false,
+        };
+        for part in std::iter::once(disk).chain(list(&disk["children"])) {
+            if !matches!(attr(part, "type"), "disk" | "part") || part["ro"] == true {
+                b.protected = true;
+                continue;
+            }
+            for mount in list(&part["mountpoints"]).filter_map(Value::as_str) {
+                if protected(mount) {
+                    b.protected = true;
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(mount) else {
+                    continue;
+                };
+                let Ok(src) = fs::metadata(attr(part, "path")) else {
+                    continue;
+                };
+                if meta.dev() != src.rdev()
+                    || fs::canonicalize(mount).ok().as_deref() != Some(Path::new(mount))
+                {
+                    continue;
+                }
+                let stats = fs2::statvfs(mount)?;
+                let uuid = attr(part, "uuid");
+                if uuid.is_empty() {
+                    b.protected = true;
+                    continue;
+                }
+                let fs = match attr(part, "fstype") {
+                    "vfat" => "FAT32",
+                    v => v,
+                };
+                b.mounts.push(Volume {
+                    drive: mount.into(),
+                    guid: format!("{uuid}:{}:{}", attr(disk, "serial"), b.owner),
+                    serial: meta.dev() as _,
+                    disk: fs::metadata(&b.disk)?.rdev() as _,
+                    total: stats.total_space(),
+                    free: stats.available_space(),
+                    fs: fs.into(),
+                    label: attr(part, "label").into(),
+                    sector: part["log-sec"].as_u64().unwrap_or(512) as _,
+                    system: false,
+                });
+            }
+        }
+        for v in &mut b.mounts {
+            v.system = b.protected
+        }
+        result.push(b);
+    }
+    Ok(result)
+}
+pub(super) fn eject(b: &Block) -> io::Result<()> {
+    for v in &b.mounts {
+        let part = Command::new("findmnt")
+            .args(["-n", "-o", "SOURCE", "--mountpoint", &v.drive])
+            .output()?;
+        let dev = String::from_utf8_lossy(&part.stdout);
+        if !part.status.success()
+            || !dev.trim().starts_with("/dev/")
+            || !Command::new("udisksctl")
+                .args([
+                    "unmount",
+                    "--block-device",
+                    dev.trim(),
+                    "--no-user-interaction",
+                ])
+                .status()?
+                .success()
+        {
+            return Err(io::Error::other("udisksctl unmount"));
+        }
+    }
+    if Command::new("udisksctl")
+        .args([
+            "power-off",
+            "--block-device",
+            &b.disk,
+            "--no-user-interaction",
+        ])
+        .status()?
+        .success()
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other("udisksctl power-off"))
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allow_external_mounts_only() {
+        for p in ["/", "/boot", "/usr", "/home", "/mediafake/a"] {
+            assert!(super::protected(p));
+        }
+        for p in ["/mnt/USB", "/media/jan/USB", "/run/media/user/My Drive"] {
+            assert!(!super::protected(p));
+        }
+    }
+}

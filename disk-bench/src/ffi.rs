@@ -217,6 +217,11 @@ impl Queue {
                 submitted += u64::from(block);
             }
             if active == 0 {
+                // Capacity verification can keep thousands of file handles alive.
+                // Keep the buffers only for the current segment.
+                if p.verify.is_some() || p.deadline.is_some() && block > 4096 {
+                    self.slots.clear();
+                }
                 return Ok(done);
             }
             let (i, n) = match self.complete() {

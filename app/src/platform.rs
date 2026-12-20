@@ -1,4 +1,5 @@
 use crate::Action;
+#[cfg(windows)]
 use egui::Context;
 use std::sync::mpsc::Sender;
 #[cfg(windows)]

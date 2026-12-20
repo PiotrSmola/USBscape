@@ -184,6 +184,62 @@ impl App {
             canvas.max.x -= 340.;
         }
         canvas.max.y -= 51.;
+        let ports = snap.ports();
+        let problem = ports
+            .iter()
+            .filter_map(|p| Some((*p, p.device.as_ref()?)))
+            .filter(|(_, d)| d.failed() || d.limited())
+            .max_by_key(|(_, d)| d.failed());
+        if let Some((port, dev)) = problem {
+            let alternative = ports
+                .iter()
+                .find(|p| p.usb3 && !p.internal && p.device.is_none() && p.error.is_none());
+            let (action, info) = if !dev.failed()
+                && dev.speed < Speed::Super
+                && let Some(other) = alternative
+            {
+                (
+                    other.key.as_str(),
+                    format!(
+                        "{} · {} → {} ({})",
+                        dev.id.name,
+                        dev.speed.label(),
+                        l.t("Try a faster port", "Wypróbuj szybszy port"),
+                        self.port_name(other)
+                    ),
+                )
+            } else {
+                (
+                    port.key.as_str(),
+                    format!("{} · {}", dev.id.name, self.diagnosis(dev)),
+                )
+            };
+            let bar = rect(
+                canvas.left() + 14.,
+                canvas.top() + 6.,
+                canvas.width() - 36.,
+                33.,
+            );
+            let response = hit(ui, "diagnosis", bar, &info).on_hover_text(&info);
+            let painter = ui.painter();
+            painter.rect_filled(rect(bar.left(), bar.top() + 3., 3., 27.), 2, ORANGE);
+            cropped(
+                painter,
+                bar.left_center() + vec2(13., 0.),
+                &info,
+                13.,
+                bar.width() - 20.,
+                true,
+                pal.warn,
+            );
+            if response.clicked() {
+                self.select(action);
+                self.map.empty_hidden = false;
+                self.map.disks = false;
+                self.map.fit = true;
+            }
+            canvas.min.y += 45.;
+        }
         let p = ui.painter().with_clip_rect(canvas);
         let ctrl_y = area.bottom() - 34.;
         let x = area.left() + 8.;
@@ -204,7 +260,7 @@ impl App {
                 d.insert_temp(id, !v)
             });
         }
-        for (i, (caption, id)) in [("−", "minus"), ("+", "plus"), ("⊡", "fit"), ("2×", "lens")]
+        for (i, (caption, id)) in [("−", "minus"), ("+", "plus"), ("↔", "fit"), ("2×", "lens")]
             .into_iter()
             .enumerate()
         {
@@ -308,6 +364,11 @@ impl App {
         if snap.roots.is_empty() {
             let msg = if snap.generation == 0 {
                 l.t("Scanning USB…", "Wykrywanie USB…")
+            } else if !snap.warnings.is_empty() {
+                l.t(
+                    "USB access is unavailable in this environment. Try --demo.",
+                    "Brak dostępu do USB w tym środowisku. Wypróbuj --demo.",
+                )
             } else {
                 l.t(
                     "No USB controllers found. Check device access and refresh.",
@@ -385,12 +446,30 @@ impl App {
             let budget = h.budget();
             let mut s = format!(
                 "{} · {} {}",
-                if bus.depth == 0 { "Root hub" } else { "Hub" },
+                if bus.depth == 0 {
+                    l.t("Root hub", "Główny hub")
+                } else {
+                    "Hub"
+                },
                 h.ports.len(),
                 l.t("ports", "portów")
             );
             if power != 0 {
-                s += &format!(" · {power}/{budget} mA");
+                let complete = h.ports.iter().filter(|p| p.device.is_some()).all(|p| {
+                    self.details
+                        .get(&p.key)
+                        .is_some_and(|v| v.power_ma.is_some())
+                });
+                let prefix = if complete { "" } else { "≥" };
+                s += &format!(" · {prefix}{power}/{budget} mA");
+                let bar = Rect::from_min_size(a + vec2(245., -35.) * z, vec2(115., 6.) * z);
+                p.rect_filled(bar, 3, pal.line);
+                let fraction = (power as f32 / budget.max(1) as f32).min(1.);
+                p.rect_filled(
+                    Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
+                    3,
+                    if power > budget { ORANGE } else { GREEN },
+                );
             }
             if let Some(code) = h.error {
                 s += l.t(" · Limited data", " · Ograniczone dane");

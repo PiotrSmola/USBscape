@@ -6,12 +6,11 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
-serde.workspace = true
 usb-core.workspace = true
 disk-bench.workspace = true
 storage.workspace = true
 serde_json.workspace = true
-eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11"] }
+eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"] }
 egui = "0.32.3"
 raw-window-handle = "0.6"
 bytemuck = "1"
@@ -29,3 +28,5 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 naga = { version = "25", features = ["wgsl-in"] }
+pollster = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1,7 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod demo;
 mod map;
 mod paint;
 mod platform;
+#[cfg(test)]
+mod tests;
 mod views;
 mod worker;
 
@@ -489,7 +492,14 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.frame(ctx)
+        self.frame(ctx);
+        if self.replay && arg("--smoke-ui") {
+            if ctx.cumulative_frame_nr() >= 3 {
+                self.quit(ctx)
+            } else {
+                ctx.request_repaint()
+            }
+        }
     }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.; 4]
@@ -534,11 +544,26 @@ fn arg(flag: &str) -> bool {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if arg("--self-test") {
-        let c = usb_core::capture();
+        let c = if arg("--demo") {
+            demo::capture()
+        } else {
+            usb_core::capture()
+        };
         let b = serde_json::to_vec(&c)?;
         let replay = serde_json::from_slice::<Capture>(&b)?.decode(1);
-        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
-        assert_eq!(replay.roots.len(), c.roots.len());
+        if !c.warnings.is_empty() {
+            return Err(c.warnings.join(", ").into());
+        }
+        if arg("--demo") {
+            assert_eq!(replay.volumes().len(), 2);
+            assert!(
+                replay
+                    .ports()
+                    .iter()
+                    .any(|p| p.device.as_ref().is_some_and(|d| d.limited()))
+            );
+        }
+        assert_eq!(replay.roots.len(), c.roots.len() + c.native.len());
         assert_eq!(icon(0).rgba.len(), 4096);
         return Ok(());
     }
@@ -547,7 +572,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_writer_pretty(std::fs::File::create_new(p)?, &usb_core::capture())?;
         return Ok(());
     }
-    let replay = if let Some(path) = std::env::args_os().skip_while(|a| a != "--replay").nth(1) {
+    let replay = if arg("--demo") || arg("--smoke-ui") {
+        Some(demo::capture())
+    } else if let Some(path) = std::env::args_os().skip_while(|a| a != "--replay").nth(1) {
         Some(serde_json::from_reader(std::fs::File::open(path)?)?)
     } else {
         None

@@ -68,8 +68,13 @@ impl Handle {
             };
             let mut n = 0;
             let len = buf.len() as u32;
-            let p = buf.as_mut_ptr().cast();
-            if DeviceIoControl(h, op, p, len, p, len, &mut n, &mut ov) == 0 {
+            let p = buf.as_mut_ptr().cast::<std::ffi::c_void>();
+            let (input, input_len) = if op == IOCTL_STORAGE_GET_DEVICE_NUMBER {
+                (null(), 0)
+            } else {
+                (p.cast_const(), len)
+            };
+            if DeviceIoControl(h, op, input, input_len, p, len, &mut n, &mut ov) == 0 {
                 let err = code();
                 if err != ERROR_IO_PENDING {
                     return Err(err);
@@ -254,6 +259,19 @@ pub fn volume_info(drive: &str) -> io::Result<Volume> {
         {
             return Err(io::Error::last_os_error());
         }
+    }
+    // A drive can have 512-byte logical sectors and 4 KiB physical sectors.
+    // Request alignment on the volume; use the filesystem result as a fallback.
+    if let Ok(handle) = Handle::open(&format!(r"\\.\{drive}"), 0)
+        && let Ok(b) = handle.query(
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            StorageAccessAlignmentProperty as u16,
+            size_of::<STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR>(),
+        )
+    {
+        sector = sector
+            .max(dword(&b, 16).unwrap_or_default())
+            .max(dword(&b, 20).unwrap_or_default());
     }
     let system = string(&windows).to_ascii_uppercase().starts_with(drive);
     Ok(Volume {

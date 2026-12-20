@@ -1,0 +1,125 @@
+use super::*;
+use plist::Value;
+use std::os::unix::fs::MetadataExt;
+
+pub(super) fn bus(b: &nusb::BusInfo) -> (String, u8, bool) {
+    (format!("IOKit/{:08x}", b.location_id()), 0, false)
+}
+pub(super) fn owner(d: &DeviceInfo) -> String {
+    d.location_id().to_string()
+}
+pub(super) fn port_count(_: &DeviceInfo) -> u8 {
+    0
+}
+pub(super) fn enrich(_: &DeviceInfo, _: &mut Device, _: &mut Identity, _: &mut Details) {}
+
+fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.as_dictionary()?.get(key)
+}
+fn string<'a>(v: &'a Value, key: &str) -> &'a str {
+    get(v, key).and_then(Value::as_string).unwrap_or_default()
+}
+fn number(v: &Value, key: &str) -> Option<u64> {
+    get(v, key)?.as_unsigned_integer()
+}
+fn children<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    get(v, key).and_then(Value::as_array).into_iter().flatten()
+}
+fn query(program: &str, args: &[&str]) -> io::Result<Value> {
+    let out = Command::new(program).args(args).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other("diskutil / ioreg"));
+    }
+    Value::from_reader(std::io::Cursor::new(out.stdout)).map_err(io::Error::other)
+}
+fn collect_media(node: &Value, parent: u64, map: &mut HashMap<String, u64>) {
+    let loc = number(node, "locationID").unwrap_or(parent);
+    let bsd = string(node, "BSD Name");
+    if loc != 0 && bsd.starts_with("disk") {
+        map.insert(bsd.to_string(), loc);
+    }
+    for child in children(node, "IORegistryEntryChildren") {
+        collect_media(child, loc, map)
+    }
+}
+pub(super) fn blocks() -> io::Result<Vec<Block>> {
+    let tree = query(
+        "/usr/sbin/ioreg",
+        &["-a", "-r", "-c", "IOUSBHostDevice", "-l"],
+    )?;
+    let mut locations = HashMap::new();
+    for node in tree.as_array().into_iter().flatten() {
+        collect_media(node, 0, &mut locations)
+    }
+    if locations.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut result = HashMap::new();
+    for entry in std::fs::read_dir("/Volumes")?.flatten() {
+        let path = entry.path();
+        if path.is_symlink() || !path.is_dir() {
+            continue;
+        }
+        let Some(mount) = path.to_str() else { continue };
+        let Ok(d) = query("/usr/sbin/diskutil", &["info", "-plist", mount]) else {
+            continue;
+        };
+        if string(&d, "MountPoint") != mount
+            || get(&d, "Internal").and_then(Value::as_boolean) != Some(false)
+        {
+            continue;
+        }
+        let mut part = string(&d, "DeviceIdentifier");
+        if let Some(store) = children(&d, "APFSPhysicalStores").next() {
+            let physical = string(store, "DeviceIdentifier");
+            if !physical.is_empty() {
+                part = physical
+            }
+        }
+        let Some(suffix) = part.strip_prefix("disk") else {
+            continue;
+        };
+        let Some(disk) = suffix.split('s').next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let name = format!("disk{disk}");
+        let Some(loc) = locations.get(&name).or_else(|| locations.get(part)) else {
+            continue;
+        };
+        let uuid = string(&d, "VolumeUUID");
+        if uuid.is_empty() {
+            continue;
+        }
+        let stats = fs2::statvfs(&path)?;
+        let b = result.entry(name.clone()).or_insert_with(|| Block {
+            owner: loc.to_string(),
+            disk: name,
+            mounts: vec![],
+            protected: false,
+        });
+        b.mounts.push(Volume {
+            drive: mount.into(),
+            guid: format!("{uuid}:{loc}"),
+            serial: path.metadata()?.dev() as _,
+            disk,
+            total: stats.total_space(),
+            free: stats.available_space(),
+            fs: string(&d, "FilesystemName").into(),
+            label: string(&d, "VolumeName").into(),
+            sector: number(&d, "DeviceBlockSize").unwrap_or(512) as _,
+            system: false,
+        });
+    }
+    Ok(result.into_values().collect())
+}
+pub(super) fn eject(b: &Block) -> io::Result<()> {
+    if Command::new("/usr/sbin/diskutil")
+        .args(["eject", &b.disk])
+        .status()?
+        .success()
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other("diskutil eject"))
+    }
+}

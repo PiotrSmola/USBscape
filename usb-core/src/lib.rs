@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 mod ffi;
 #[cfg(windows)]
 pub use ffi::{capture, details, eject, volume_info, watch};
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::{capture, details, eject, volume_info, watch};
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Speed {
@@ -68,6 +72,8 @@ impl Volume {
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub struct Identity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Details>,
     pub name: String,
     pub instance: String,
     pub manufacturer: String,
@@ -231,6 +237,8 @@ pub struct Diff {
 // to C references. Capture files are data only and cannot authorize device access.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Capture {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native: Vec<Hub>,
     pub roots: Vec<RawHub>,
     pub warnings: Vec<String>,
 }
@@ -417,7 +425,12 @@ impl Capture {
     pub fn decode(&self, generation: u64) -> Snapshot {
         Snapshot {
             generation,
-            roots: self.roots.iter().map(RawHub::decode).collect(),
+            roots: self
+                .roots
+                .iter()
+                .map(RawHub::decode)
+                .chain(self.native.iter().cloned())
+                .collect(),
             warnings: self.warnings.clone(),
         }
     }
