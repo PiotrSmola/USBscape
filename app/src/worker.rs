@@ -22,20 +22,13 @@ pub fn spawn(ctx: Context, events: Sender<Event>, replay: Option<Capture>) -> Se
     let hotplug = tx.clone();
     thread::spawn(move || {
         let (notify, changes) = mpsc::channel();
-        let _watch = usb_core::watch(notify);
-        let timeout = if _watch.is_some() {
-            Duration::from_secs(3600)
-        } else {
-            Duration::from_secs(6)
-        };
+        let watch = usb_core::watch(notify);
         loop {
-            let outcome = changes.recv_timeout(timeout);
-            if outcome.is_ok() {
+            if watch.is_some() && changes.recv().is_ok() {
                 while changes.recv_timeout(Duration::from_millis(150)).is_ok() {}
-            } else if _watch.is_some() {
-                continue;
-            } else if outcome == Err(mpsc::RecvTimeoutError::Disconnected) {
-                thread::sleep(timeout)
+            } else {
+                // Poll slowly if registration failed or the event stream ended.
+                thread::sleep(Duration::from_secs(6))
             }
             if hotplug.send(Request::Refresh).is_err() {
                 break;

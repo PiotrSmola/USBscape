@@ -57,6 +57,20 @@ fn bilingual_pages_are_interactive_and_replay_stays_safe() {
     }
 }
 #[test]
+fn faster_port_belongs_to_the_same_hub() {
+    let mut snap = demo::capture().decode(1);
+    {
+        let current = &snap.roots[0].ports[2];
+        let other = map::faster_port(current, &snap.ports()).unwrap();
+        assert_eq!(other.number, 5);
+        assert_eq!(current.hub_path, other.hub_path);
+    }
+    snap.roots[0].ports[4].internal = true;
+    snap.roots[0].ports[5].error = Some(5);
+    assert!(map::faster_port(&snap.roots[0].ports[2], &snap.ports()).is_none());
+}
+
+#[test]
 fn removing_target_cancels_pending_consent() {
     let (mut a, ctx) = fixture(false);
     let (p, d, v) = a.snap.volumes()[0];

@@ -28,8 +28,19 @@ Source: "..\dist\README.md"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\USBscape"; Filename: "{app}\USBscape.exe"
 
-[Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "USBscape"; Flags: dontcreatekey uninstalldeletevalue
-
 [Run]
 Filename: "{app}\USBscape.exe"; Description: "{cm:LaunchProgram,USBscape}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+begin
+  if CurUninstallStep = usUninstall then
+    if RegQueryStringValue(HKCU, RunKey, 'USBscape', Command) then
+      if CompareText(Command, ExpandConstant('"{app}\USBscape.exe" --background')) = 0 then
+        RegDeleteValue(HKCU, RunKey, 'USBscape');
+end;

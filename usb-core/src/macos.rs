@@ -30,6 +30,10 @@ fn query(program: &str, args: &[&str]) -> io::Result<Value> {
     if !out.status.success() {
         return Err(io::Error::other("diskutil / ioreg"));
     }
+    // ioreg can return success with no matching USB nodes on a VM.
+    if program == "/usr/sbin/ioreg" && out.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Array(Vec::new()));
+    }
     Value::from_reader(std::io::Cursor::new(out.stdout)).map_err(io::Error::other)
 }
 fn collect_media(node: &Value, parent: u64, map: &mut HashMap<String, u64>) {

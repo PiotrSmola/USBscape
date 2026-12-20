@@ -3,6 +3,19 @@ use egui::{emath::TSTransform, epaint::CubicBezierShape, *};
 use paint::*;
 use usb_core::{Device, Hub, Port, Speed};
 
+// Numbers are local to a hub. A bare "Port 3" on a child hub would be
+// indistinguishable from the port that is already in use on its parent.
+pub(super) fn faster_port<'a>(current: &Port, ports: &[&'a Port]) -> Option<&'a Port> {
+    ports.iter().copied().find(|p| {
+        p.hub_path == current.hub_path
+            && p.number != current.number
+            && p.usb3
+            && !p.internal
+            && p.device.is_none()
+            && p.error.is_none()
+    })
+}
+
 struct Row<'a> {
     port: &'a Port,
     pos: Pos2,
@@ -154,7 +167,7 @@ impl App {
     pub fn diagnosis(&self, d: &Device) -> &'static str {
         if d.failed() {
             self.lang.t(
-                "Windows reported a device error.",
+                "The system reported a device error.",
                 "System zgłosił błąd urządzenia.",
             )
         } else if d.limited() {
@@ -191,12 +204,9 @@ impl App {
             .filter(|(_, d)| d.failed() || d.limited())
             .max_by_key(|(_, d)| d.failed());
         if let Some((port, dev)) = problem {
-            let alternative = ports
-                .iter()
-                .find(|p| p.usb3 && !p.internal && p.device.is_none() && p.error.is_none());
             let (action, info) = if !dev.failed()
                 && dev.speed < Speed::Super
-                && let Some(other) = alternative
+                && let Some(other) = faster_port(port, &ports)
             {
                 (
                     other.key.as_str(),

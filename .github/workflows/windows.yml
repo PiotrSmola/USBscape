@@ -28,6 +28,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable test --locked --workspace
@@ -72,3 +74,16 @@ jobs:
           $ui = Start-Process -FilePath "$pwd/dist/USBscape.exe" -ArgumentList '--smoke-ui' -PassThru
           if (!$ui.WaitForExit(60000)) { $ui.Kill(); throw 'Window startup timed out' }
           if ($ui.ExitCode -ne 0) { throw "Window startup failed ($($ui.ExitCode))" }
+      - name: Test silent installation and removal on the runner
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'USBscape'
+          $installer = (Get-ChildItem setup/*.exe).FullName
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $setup = Start-Process $installer -ArgumentList "$flags /DIR=""$dest""" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installation failed ($($setup.ExitCode))" }
+          if ((Get-FileHash "$dest/USBscape.exe").Hash -ne (Get-FileHash dist/USBscape.exe).Hash) {
+            throw 'The installed executable differs from the portable build'
+          }
+          $remove = Start-Process "$dest/unins000.exe" -ArgumentList $flags -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path "$dest/USBscape.exe")) { throw 'Uninstall failed' }
