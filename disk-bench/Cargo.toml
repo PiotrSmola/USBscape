@@ -1,0 +1,16 @@
+[package]
+name = "disk-bench"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+crc32fast = "1"
+rand_xoshiro = "0.6"
+rand_core = { version = "0.6", features = ["getrandom"] }
+usb-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory"] }
