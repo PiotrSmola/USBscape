@@ -273,7 +273,7 @@ impl App {
                 13.5,
                 true,
                 r.width(),
-                pal.speed(usb_core::Speed::Super),
+                pal.speed_text(usb_core::Speed::Super),
             ) + 14.;
         }
         y = self.name_port(ui, r, y, port);

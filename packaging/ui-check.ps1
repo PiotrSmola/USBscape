@@ -120,6 +120,9 @@ Click $p "Show port"
 Start-Sleep 2
 Shot "2-map"
 Memory $p "Window open"
+# The picture under the glass stands still for 12 s after a screenshot.
+Start-Sleep 14
+$p.Refresh()
 $before = $p.TotalProcessorTime
 Start-Sleep 10
 $p.Refresh()
@@ -152,6 +155,17 @@ Memory $p "Tray after closing"
 Start-Sleep 33
 Memory $p "Tray 33 s later"
 Alive $p
+# Opening again and again must not pile up memory.
+foreach ($i in 1..6) {
+  Hotkey
+  [void](Find $p "Otwórz pełną aplikację")
+  Start-Sleep 1
+  Hotkey
+  Until "panel closes again" 10 { -not (Windows $p) } | Out-Null
+  Start-Sleep 1
+}
+Start-Sleep 33
+Memory $p "Tray after 6 more panels"
 # An installer closes the app the same way before it replaces the file.
 taskkill /PID $p.Id | Out-Host
 if (-not $p.WaitForExit(15000)) { throw "USBscape ignored the request to close" }

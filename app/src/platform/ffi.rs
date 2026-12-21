@@ -22,6 +22,7 @@ use windows_sys::{
         System::{
             Com::CoTaskMemFree,
             LibraryLoader::GetModuleHandleW,
+            Memory::{GetProcessHeap, HeapCompact},
             Power::*,
             Registry::*,
             Threading::{
@@ -503,6 +504,10 @@ fn watch(view: isize, turn: u32, calm: bool, mail: Mail) {
             last.clear();
             last.extend_from_slice(pixels);
             if let Ok(mut s) = LATEST.lock() {
+                // Nobody would pick it up after the window is closed.
+                if WATCH.load(Relaxed) != turn {
+                    return;
+                }
                 *s = Some(shot(origin, size, pixels))
             }
             mail.poke();
@@ -630,6 +635,7 @@ pub fn accepts_toast() -> bool {
 }
 pub fn trim() {
     unsafe {
+        HeapCompact(GetProcessHeap(), 0);
         SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }

@@ -965,7 +965,15 @@ impl App {
             (Theme::Light, _) => egui::ThemePreference::Light,
         });
         let pal = Palette::new(ctx.style().visuals.dark_mode);
-        if pal.paper != self.pal.paper || ctx.cumulative_frame_nr() == 0 {
+        let pal = if self.behind.is_some() {
+            pal.on_glass()
+        } else {
+            pal
+        };
+        if pal.paper != self.pal.paper
+            || pal.clear != self.pal.clear
+            || ctx.cumulative_frame_nr() == 0
+        {
             theme::apply(ctx, pal)
         }
         self.pal = pal;

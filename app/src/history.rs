@@ -169,7 +169,7 @@ impl App {
                 t.speed.label(),
                 13.5,
                 true,
-                pal.speed(t.speed),
+                pal.speed_text(t.speed),
             );
             let profile = l.profile(t.result.profile);
             cropped(
@@ -374,7 +374,7 @@ impl App {
                 if e.failed {
                     pal.warn
                 } else {
-                    pal.speed(e.speed)
+                    pal.speed_text(e.speed)
                 },
             );
             y += 36.;

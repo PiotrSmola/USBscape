@@ -35,6 +35,8 @@ pub struct Backdrop {
     pub origin: [i32; 2],
     /// Mean brightness, 0 to 1.
     pub luma: f32,
+    /// Grows with every new picture.
+    pub turn: u64,
 }
 impl Backdrop {
     pub fn size(&self) -> [u32; 2] {
@@ -119,6 +121,14 @@ pub struct Engine {
     blur: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     scenes: [Option<Scene>; 3],
+    paper: Option<Paper>,
+}
+/// The finished background of the full window, a quarter of its size.
+struct Paper {
+    id: TextureId,
+    view: wgpu::TextureView,
+    size: [u32; 2],
+    key: u64,
 }
 struct Draw {
     pipeline: wgpu::RenderPipeline,
@@ -228,6 +238,7 @@ impl Engine {
             state: state.clone(),
             sampler,
             scenes: [None, None, None],
+            paper: None,
         }
     }
     pub fn state(&self) -> &RenderState {
@@ -270,6 +281,7 @@ impl Engine {
                     texture,
                     origin: shot.origin,
                     luma,
+                    turn: 0,
                 }
             }
         };
@@ -285,6 +297,7 @@ impl Engine {
         );
         b.origin = shot.origin;
         b.luma = luma;
+        b.turn += 1;
         b
     }
     /// A software adapter spends CPU time on every pixel.
@@ -324,26 +337,7 @@ impl Engine {
         })
     }
     fn scene(&self, size: [u32; 2]) -> Scene {
-        let texture = |[width, height]: [u32; 2]| {
-            self.state
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("glass scene"),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.state.target_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
+        let texture = |size| canvas(&self.state, size);
         let small = size.map(|v| v.div_ceil(SCALE));
         let full = texture(size);
         let small_views = [texture(small), texture(small)];
@@ -378,18 +372,6 @@ impl Engine {
         regions: &[Rect],
         clear: Color32,
     ) {
-        let scale = ctx.pixels_per_point();
-        let limit = self.state.device.limits().max_texture_dimension_2d;
-        let size = ctx.screen_rect().size() * scale;
-        let size = [size.x, size.y].map(|v| (v.round() as u32).clamp(1, limit));
-        if self.scenes[level].as_ref().is_none_or(|s| s.size != size) {
-            self.scenes[level] = Some(self.scene(size));
-        }
-        let Some(scene) = &mut self.scenes[level] else {
-            return;
-        };
-        scene.passes = passes;
-        let scene = &*scene;
         let near: Vec<_> = regions.iter().map(|r| r.expand(64.)).collect();
         let shapes = ctx.graphics(|g| {
             layers
@@ -403,6 +385,28 @@ impl Engine {
                 .cloned()
                 .collect::<Vec<_>>()
         });
+        self.expose(ctx, shapes, (level, passes), &near, clear)
+    }
+    fn expose(
+        &mut self,
+        ctx: &Context,
+        shapes: Vec<epaint::ClippedShape>,
+        (level, passes): (usize, usize),
+        near: &[Rect],
+        clear: Color32,
+    ) {
+        let scale = ctx.pixels_per_point();
+        let limit = self.state.device.limits().max_texture_dimension_2d;
+        let size = ctx.screen_rect().size() * scale;
+        let size = [size.x, size.y].map(|v| (v.round() as u32).clamp(1, limit));
+        if self.scenes[level].as_ref().is_none_or(|s| s.size != size) {
+            self.scenes[level] = Some(self.scene(size));
+        }
+        let Some(scene) = &mut self.scenes[level] else {
+            return;
+        };
+        scene.passes = passes;
+        let scene = &*scene;
         let mut encoder = self
             .state
             .device
@@ -438,44 +442,75 @@ impl Engine {
         }
         self.state.queue.submit([encoder.finish()]);
     }
+    /// The desktop as seen through the whole window. Blurring it is the most
+    /// expensive step, so the result is kept until something changes.
+    pub fn paper(
+        &mut self,
+        ctx: &Context,
+        desktop: Vec<epaint::ClippedShape>,
+        key: u64,
+        passes: usize,
+        (look, tint, finish): (&Look, f32, Finish),
+    ) -> TextureId {
+        if let Some(p) = self.paper.as_ref().filter(|p| p.key == key) {
+            return p.id;
+        }
+        let window = ctx.screen_rect();
+        self.expose(ctx, desktop, (0, passes), &[window], look.tint);
+        let full = self.scenes[0].as_ref().map_or([1, 1], |s| s.size);
+        let size = full.map(|v| v.div_ceil(SCALE));
+        let old = self.paper.take_if(|p| p.size != size);
+        let (state, scenes) = (&self.state, &self.scenes);
+        if let Some(old) = old {
+            state.renderer.write().free_texture(&old.id)
+        }
+        let (id, view) = match self.paper.take() {
+            Some(p) => (p.id, p.view),
+            None => {
+                let view = canvas(state, size);
+                let filter = wgpu::FilterMode::Linear;
+                let mut renderer = state.renderer.write();
+                let id = renderer.register_native_texture(&state.device, &view, filter);
+                (id, view)
+            }
+        };
+        if let Some(scene) = &scenes[0] {
+            let sheet = Blob::pane(window.expand(40.), 0.).tint(tint);
+            let small = SCALE as f32;
+            let mut data = params(full, ctx.pixels_per_point(), &[sheet], look, finish);
+            for v in &mut data.screen[..3] {
+                *v /= small
+            }
+            let bind = self.ready(scene, &data);
+            let mut encoder = state.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = target(&mut encoder, &view, wgpu::Color::BLACK);
+                pass.set_pipeline(&self.draw);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            state.queue.submit([encoder.finish()]);
+        }
+        self.paper = Some(Paper {
+            id,
+            view,
+            size,
+            key,
+        });
+        id
+    }
+    fn ready(&self, scene: &Scene, data: &Params) -> wgpu::BindGroup {
+        let soft = &scene.small[(scene.passes - 1) % 2];
+        self.bind(&self.draw, bytemuck::bytes_of(data), &[&scene.full, soft])
+    }
     fn draw(&self, p: &Painter, blobs: &[Blob], look: &Look, finish: Finish) {
         let Some(scene) = &self.scenes[look.level] else {
             return;
         };
         let blobs = &blobs[..blobs.len().min(SHAPES)];
-        let mut data = Params {
-            screen: [
-                scene.size[0] as f32,
-                scene.size[1] as f32,
-                p.ctx().pixels_per_point(),
-                blobs.len() as f32,
-            ],
-            look: [
-                look.bezel,
-                look.join.max(0.01),
-                if finish == Finish::Glass { 1. } else { 0. },
-                look.shadow,
-            ],
-            tint: [0., 0., 0., look.rim],
-            rects: [[0.; 4]; SHAPES],
-            opts: [[0., 1., 0., 0.]; SHAPES],
-            more: [look.floor, look.least, look.goal, 0.],
-        };
-        for (out, v) in data.tint.iter_mut().zip(&look.tint.to_array()[..3]) {
-            *out = f32::from(*v) / 255.;
-        }
-        let mut hull = Rect::NOTHING;
-        for (i, b) in blobs.iter().enumerate() {
-            let (c, h) = (b.rect.center(), b.rect.size() * 0.5);
-            data.rects[i] = [c.x, c.y, h.x, h.y];
-            data.opts[i] = [b.radius, b.zoom, b.tint, b.blur];
-            hull = hull.union(b.rect);
-        }
-        let params = self.bind(
-            &self.draw,
-            bytemuck::bytes_of(&data),
-            &[&scene.full, &scene.small[(scene.passes - 1) % 2]],
-        );
+        let data = params(scene.size, p.ctx().pixels_per_point(), blobs, look, finish);
+        let params = self.ready(scene, &data);
+        let hull = blobs.iter().fold(Rect::NOTHING, |a, b| a.union(b.rect));
         let hull = hull.expand(if look.shadow > 0. { 76. } else { 14. });
         p.with_clip_rect(hull.intersect(p.clip_rect()))
             .add(Callback::new_paint_callback(
@@ -486,6 +521,49 @@ impl Engine {
                 },
             ));
     }
+}
+fn params(size: [u32; 2], scale: f32, blobs: &[Blob], look: &Look, finish: Finish) -> Params {
+    let mut data = Params {
+        screen: [size[0] as f32, size[1] as f32, scale, blobs.len() as f32],
+        look: [
+            look.bezel,
+            look.join.max(0.01),
+            if finish == Finish::Glass { 1. } else { 0. },
+            look.shadow,
+        ],
+        tint: [0., 0., 0., look.rim],
+        rects: [[0.; 4]; SHAPES],
+        opts: [[0., 1., 0., 0.]; SHAPES],
+        more: [look.floor, look.least, look.goal, 0.],
+    };
+    for (out, v) in data.tint.iter_mut().zip(&look.tint.to_array()[..3]) {
+        *out = f32::from(*v) / 255.;
+    }
+    for (i, b) in blobs.iter().enumerate() {
+        let (c, h) = (b.rect.center(), b.rect.size() * 0.5);
+        data.rects[i] = [c.x, c.y, h.x, h.y];
+        data.opts[i] = [b.radius, b.zoom, b.tint, b.blur];
+    }
+    data
+}
+fn canvas(state: &RenderState, [width, height]: [u32; 2]) -> wgpu::TextureView {
+    state
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("glass scene"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: state.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
 }
 /// Draw joined shapes, or plain panels where glass is not available.
 pub fn pour(p: &Painter, engine: Option<&Engine>, finish: Finish, blobs: &[Blob], look: &Look) {

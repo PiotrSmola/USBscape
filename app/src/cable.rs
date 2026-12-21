@@ -262,7 +262,14 @@ impl App {
                 let note = format!("{} · {}", self.place(&c.port), l.when(c.timestamp));
                 text(&p, pos2(r.left(), y + 49.), &note, 12., false, pal.sub);
                 let x = r.left() + r.width() * 0.36;
-                text(&p, pos2(x, y + 27.), c.speed.label(), 17., true, speed);
+                text(
+                    &p,
+                    pos2(x, y + 27.),
+                    c.speed.label(),
+                    17.,
+                    true,
+                    pal.speed_text(c.speed),
+                );
                 text(&p, pos2(x, y + 49.), say, 12., false, ink);
                 let x = r.left() + r.width() * 0.6;
                 let w = r.right() - x - 48.;
