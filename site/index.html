@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>USBscape: mapa USB Twojego komputera</title>
+<meta name="description" content="Pokazuje, co działa wolniej, niż potrafi, i w który port to przełożyć.">
+<link rel="icon" href="usbscape.ico">
+<style>
+:root{--paper:#edeae3;--dot:#c6c2b8;--ink:#121417;--sub:#3d424a;--line:#0002;--brand:#1e3fd8}
+@media(prefers-color-scheme:dark){:root{--paper:#17191d;--dot:#33373e;--ink:#f4f3f0;--sub:#b6bac2;--line:#fff2;--brand:#7f97ff}}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper) radial-gradient(circle,var(--dot) .9px,transparent 1.3px) 0 0/24px 24px;font:17px/1.55 Inter,"Segoe UI",system-ui,sans-serif}
+main,footer{max-width:1080px;margin:auto;padding:0 24px}
+header{display:flex;justify-content:space-between;align-items:center;max-width:1080px;margin:auto;padding:22px 24px}
+header b{font-size:20px}
+button{font:inherit;color:inherit;background:none;border:0;padding:12px 0;cursor:pointer;text-decoration:underline}
+h1{font-size:clamp(38px,7vw,76px);line-height:1.02;letter-spacing:-.035em;margin:56px 0 20px;max-width:13ch}
+h2{font-size:28px;letter-spacing:-.02em;margin:0 0 8px}
+p{color:var(--sub);max-width:62ch;margin:0 0 16px}
+img{width:100%;height:auto;display:block;border-radius:18px;margin:44px 0 72px;border:1px solid var(--line)}
+a{color:var(--brand)}
+.go{display:inline-block;background:var(--ink);color:var(--paper);padding:14px 26px;border-radius:15px;font-weight:650;text-decoration:none;margin:12px 0}
+section{border-top:1px solid var(--line);padding:26px 0;display:grid;grid-template-columns:1fr 2fr;gap:24px}
+footer{padding-block:40px;font-size:15px}
+@media(max-width:700px){section{grid-template-columns:1fr;gap:4px}h1{margin-top:28px}}
+[lang=en] [data-l=pl],[lang=pl] [data-l=en]{display:none}
+</style>
+<header><b>USBscape</b><button id="l"><span data-l="pl">English</span><span data-l="en">Polski</span></button></header>
+<main>
+<h1><span data-l="pl">Który port spowalnia Twój dysk?</span><span data-l="en">Which port is slowing your drive?</span></h1>
+<p data-l="pl">USBscape rysuje mapę USB Twojego komputera, pokazuje, co działa wolniej, niż potrafi, i mówi, gdzie to przełożyć.</p>
+<p data-l="en">USBscape draws a map of your computer's USB, shows what runs slower than it can and tells you where to move it.</p>
+<a class="go" href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/latest"><span data-l="pl">Pobierz</span><span data-l="en">Download</span></a>
+<p><small>Windows 10/11, macOS 11+, Linux (x64)</small></p>
+<img src="map.png" width="1440" height="900" alt="USBscape">
+<section><h2><span data-l="pl">Prawdziwa prędkość</span><span data-l="en">Real speed</span></h2><div>
+<p data-l="pl">Test mierzy odczyt i zapis, a potem mówi zwykłym zdaniem, co ogranicza nośnik: port, kabel czy on sam. Wykrywa też podrobione pojemności.</p>
+<p data-l="en">The test measures reading and writing, then says in one plain sentence what limits the drive: the port, the cable or the drive itself. It also finds counterfeit capacities.</p></div></section>
+<section><h2><span data-l="pl">Porównanie kabli</span><span data-l="en">Cable comparison</span></h2><div>
+<p data-l="pl">Kabel tylko do USB 2 wygląda jak szybki. Zmierz jeden, zamień i zmierz drugi.</p>
+<p data-l="en">A USB 2 cable looks just like a fast one. Measure one, swap it and measure the other.</p></div></section>
+<section><h2><span data-l="pl">Dziennik połączeń</span><span data-l="en">Connection log</span></h2><div>
+<p data-l="pl">Widać, że dysk rozłączył się sześć razy w ciągu godziny, i kiedy dokładnie.</p>
+<p data-l="en">See that a drive dropped out six times within an hour, and exactly when.</p></div></section>
+<section><h2><span data-l="pl">Prywatność</span><span data-l="en">Privacy</span></h2><div>
+<p data-l="pl">Aplikacja nie łączy się z siecią. Historia i ustawienia zostają na Twoim komputerze.</p>
+<p data-l="en">The app makes no network connections. History and settings stay on your computer.</p></div></section>
+</main>
+<footer><a href="https://github.com/PiotrSmola/ProjektBezNazwy2">GitHub</a> · GPL-3.0</footer>
+<script>
+const h=document.documentElement;if(!navigator.language.startsWith("pl"))h.lang="en";
+document.getElementById("l").onclick=()=>h.lang=h.lang=="pl"?"en":"pl";
+</script>
+</html>

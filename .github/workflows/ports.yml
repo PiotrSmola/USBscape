@@ -5,6 +5,7 @@ on:
     paths: ["**/*.rs", "**/*.toml", "**/*.lock", "app/**", "packaging/**", ".github/workflows/ports.yml"]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -68,6 +69,8 @@ jobs:
           root=USBscape.app/Contents
           mkdir -p "$root/MacOS" "$root/Resources"
           cp packaging/Info.plist "$root/"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          plutil -replace CFBundleShortVersionString -string "$version" "$root/Info.plist"
           cp README.md LICENSE app/assets/OFL.txt "$root/Resources/"
           cp -R docs "$root/Resources/"
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/usbscape -output "$root/MacOS/usbscape"
