@@ -94,15 +94,19 @@ Shot "1-panel"
 Hotkey
 Until "panel closes" 10 { -not (Windows $p) } | Out-Null
 Start-Sleep 1
-# What moves under an open panel must show through it.
-Hotkey
-Click $p "Keep open"
+# What changes under an open panel must show through it.
 $form = New-Object System.Windows.Forms.Form
 $form.FormBorderStyle = "None"
-$form.BackColor = "Magenta"
+$form.BackColor = "White"
 $form.WindowState = "Maximized"
+$form.TopMost = $true
 $form.Show()
-foreach ($i in 1..20) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+function Pump { foreach ($i in 1..15) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 } }
+Pump
+Hotkey
+Click $p "Keep open"
+$form.BackColor = "Magenta"
+Pump
 Shot "1-panel-live"
 Write-Host "Under the glass: $Middle"
 $form.Close()
