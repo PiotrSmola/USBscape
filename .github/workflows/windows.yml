@@ -45,6 +45,17 @@ jobs:
           $hash = (Get-FileHash dist/USBscape.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  USBscape.exe" | Set-Content -Encoding ascii dist/SHA256SUMS
           "USBscape.exe SHA256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - name: Click through the app
+        shell: powershell
+        timeout-minutes: 8
+        run: ./packaging/ui-check.ps1 -Exe dist/USBscape.exe -Out ui
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: UI-screenshots
+          path: ui/
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: USBscape-Windows-x64

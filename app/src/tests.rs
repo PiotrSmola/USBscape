@@ -1,80 +1,268 @@
+//! Drives the real UI without a window: controls are found by the names that
+//! screen readers get, then clicked with pointer events.
 use super::*;
-use egui::{Pos2, RawInput, Rect};
-use egui_wgpu::{RenderState, ScreenDescriptor};
+use crate::{export::*, glass::paint_to};
+use egui::{Event, PointerButton, RawInput, accesskit, pos2};
+use egui_wgpu::RenderState;
 
-fn fixture(pl: bool) -> (App, Context) {
-    let ctx = Context::default();
-    paint::fonts(&ctx);
-    let (tx, rx) = mpsc::channel();
-    let mut a = App::state(
-        Settings {
+struct Rig {
+    app: App,
+    ctx: Context,
+    size: Vec2,
+    time: f64,
+    nodes: Vec<(String, Rect)>,
+    state: Option<RenderState>,
+    shapes: Vec<egui::epaint::ClippedShape>,
+}
+impl Rig {
+    fn new(pl: bool, size: Vec2) -> Self {
+        let ctx = Context::default();
+        theme::fonts(&ctx);
+        ctx.enable_accesskit();
+        let settings = Settings {
             polish: pl,
             theme: Theme::Light,
             ..Default::default()
-        },
-        None,
-        mpsc::channel().0,
-        rx,
-        tx,
-        mpsc::channel().1,
-    );
-    a.replay = true;
-    a.message = None;
-    let c = demo::capture();
-    a.notify(
-        &ctx,
-        Event::Scan(Arc::new(c.clone()), Arc::new(c.decode(1))),
-    );
-    let key = a.snap.volumes().last().unwrap().0.key.clone();
-    a.select(&key);
-    (a, ctx)
-}
-fn input(w: u32, h: u32) -> RawInput {
-    RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as _, h as _))),
-        focused: true,
-        ..Default::default()
+        };
+        let (mail, inbox) = Mail::new();
+        let mut app = App::new(settings, None, mpsc::channel().0, mail, inbox);
+        app.replay = true;
+        app.demo = true;
+        let c = demo::capture(pl);
+        app.receive(Msg::Scan(Arc::new(c.clone()), Arc::new(c.decode(1))));
+        demo::furnish(&mut app);
+        let key = app.snap.volumes().last().unwrap().0.key.clone();
+        app.select(&key);
+        app.saved = app.settings.clone();
+        app.surface = app.want;
+        let shapes = vec![];
+        let mut rig = Self {
+            app,
+            ctx,
+            size,
+            time: 0.,
+            nodes: vec![],
+            state: None,
+            shapes,
+        };
+        rig.frames(4, vec![]);
+        rig
     }
-}
-#[test]
-fn bilingual_pages_are_interactive_and_replay_stays_safe() {
-    for pl in [false, true] {
-        let (mut a, ctx) = fixture(pl);
-        for page in [Page::Map, Page::Bench, Page::History, Page::Settings] {
-            a.page = page;
-            for (w, h) in [(910, 600), (1440, 900)] {
-                let out = ctx.run(input(w, h), |ctx| a.frame(ctx));
-                assert!(out.shapes.len() > 100);
-                assert!(a.bench.active.is_none());
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 1. / 30.;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let out = self.ctx.run(input, |ctx| self.app.frame(ctx));
+        if let Some(s) = &self.state {
+            let mut r = s.renderer.write();
+            for (id, delta) in &out.textures_delta.set {
+                r.update_texture(&s.device, &s.queue, *id, delta)
             }
         }
-        let (_, d, _) = a.snap.volumes()[0];
-        assert!(!a.can_eject(d));
-        a.panel = true;
-        let output = ctx.run(input(760, 600), |ctx| a.frame(ctx));
-        assert!(output.shapes.len() > 30);
-        assert!(a.bench.consent.is_none());
+        self.shapes = out.shapes;
+        if let Some(update) = out.platform_output.accesskit_update {
+            let bounds = |n: &accesskit::Node| {
+                let b = n.bounds()?;
+                let v = |v: f64| v as f32;
+                Some(Rect::from_min_max(
+                    pos2(v(b.x0), v(b.y0)),
+                    pos2(v(b.x1), v(b.y1)),
+                ))
+            };
+            self.nodes = update
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| Some((n.label().or(n.value())?.to_owned(), bounds(n)?)))
+                .collect();
+        }
     }
-}
-#[test]
-fn faster_port_belongs_to_the_same_hub() {
-    let mut snap = demo::capture().decode(1);
-    {
-        let current = &snap.roots[0].ports[2];
-        let other = map::faster_port(current, &snap.ports()).unwrap();
-        assert_eq!(other.number, 5);
-        assert_eq!(current.hub_path, other.hub_path);
+    fn frames(&mut self, n: usize, events: Vec<Event>) {
+        self.frame(events);
+        for _ in 1..n {
+            self.frame(vec![])
+        }
     }
-    snap.roots[0].ports[4].internal = true;
-    snap.roots[0].ports[5].error = Some(5);
-    assert!(map::faster_port(&snap.roots[0].ports[2], &snap.ports()).is_none());
+    fn find(&self, name: &str) -> Option<Rect> {
+        let all = || self.nodes.iter();
+        all()
+            .find(|n| n.0 == name)
+            .or_else(|| all().find(|n| n.0.starts_with(name)))
+            .map(|n| n.1)
+    }
+    fn click(&mut self, name: &str) {
+        let Some(r) = self.find(name) else {
+            let names: Vec<_> = self.nodes.iter().map(|n| &n.0).collect();
+            panic!("no control named {name:?} in {names:?}")
+        };
+        self.click_at(r.center());
+    }
+    fn click_at(&mut self, pos: Pos2) {
+        self.frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        self.frames(2, vec![]);
+    }
+    fn key(&mut self, key: egui::Key) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            }]);
+        }
+    }
+    /// Let animations end and background messages arrive.
+    fn settle(&mut self) {
+        self.frames(70, vec![]);
+    }
 }
 
 #[test]
+fn every_page_fits_and_answers_in_both_languages() {
+    for pl in [false, true] {
+        for size in [vec2(960., 620.), vec2(1440., 900.)] {
+            let mut rig = Rig::new(pl, size);
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            for name in if pl {
+                ["Test prędkości", "Historia", "Ustawienia", "Mapa"]
+            } else {
+                ["Speed test", "History", "Settings", "Map"]
+            } {
+                rig.click(name);
+                rig.settle();
+                assert!(rig.shapes.len() > 60, "{name}");
+                // The toolbar never leaves the window.
+                for tab in rig.nodes.iter().filter(|n| n.0 == name) {
+                    assert!(screen.contains_rect(tab.1), "{name} {tab:?}");
+                }
+            }
+            assert!(rig.app.bench.active.is_none());
+        }
+    }
+}
+#[test]
+fn a_test_needs_consent_and_then_shows_a_verdict() {
+    let mut rig = Rig::new(true, vec2(1440., 900.));
+    rig.click("Testuj prędkość");
+    assert_eq!(rig.app.page, Page::Bench);
+    rig.click("Testuj ponownie");
+    assert!(rig.app.bench.consent.is_some());
+    // The button is inert until the drive is confirmed.
+    rig.click("Rozpocznij test");
+    assert!(rig.app.bench.active.is_none() && rig.app.bench.consent.is_some());
+    // Controls under the sheet do not react.
+    rig.click("Historia");
+    assert_eq!(rig.app.page, Page::Bench);
+    rig.click("To jest właściwy nośnik");
+    rig.click("Rozpocznij test");
+    assert!(rig.app.bench.active.is_some());
+    let end = Instant::now() + Duration::from_secs(60);
+    while rig.app.bench.active.is_some() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+        rig.frame(vec![]);
+    }
+    assert!(rig.app.bench.result.is_some(), "{:?}", rig.app.bench.error);
+    rig.settle();
+    assert!(rig.find("Zapisz jako CSV").is_some());
+}
+#[test]
+fn escape_closes_one_thing_at_a_time() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    rig.click("Test speed");
+    rig.click("Test again");
+    assert!(rig.app.bench.consent.is_some());
+    rig.key(egui::Key::Escape);
+    assert!(rig.app.bench.consent.is_none() && !rig.app.select.is_empty());
+    rig.key(egui::Key::Escape);
+    assert!(rig.app.select.is_empty());
+}
+#[test]
+fn assistant_leads_to_the_device_and_language_changes_at_once() {
+    let mut rig = Rig::new(true, vec2(1440., 900.));
+    rig.app.select.clear();
+    rig.settle();
+    assert_eq!(rig.app.advice.len(), 1);
+    let title = rig.app.tip(&rig.app.advice[0].clone()).unwrap().title;
+    rig.click(&title);
+    assert_eq!(rig.app.select, rig.app.advice[0].subject());
+    rig.click("Szczegóły");
+    assert!(rig.app.technical);
+    rig.click("Ustawienia");
+    rig.click("English");
+    rig.settle();
+    assert!(rig.find("Speed test").is_some());
+}
+#[test]
+fn panel_and_toast_open_the_window() {
+    for (surface, name, page) in [
+        (Surface::Panel, "Testuj prędkość", Page::Bench),
+        (Surface::Panel, "Pokaż port", Page::Map),
+        (Surface::Panel, "Ustawienia", Page::Settings),
+        (Surface::Toast, "Pokaż na mapie", Page::Map),
+    ] {
+        let place = Place {
+            size: vec2(768., 684.),
+            pane: Rect::from_min_size(
+                pos2(24., 24.),
+                if surface == Surface::Panel {
+                    vec2(720., 596.)
+                } else {
+                    vec2(392., 180.)
+                },
+            ),
+            icon: None,
+            behind: None,
+        };
+        let mut rig = Rig::new(true, place.size);
+        rig.app.place = Some(place);
+        rig.app.want = Some(surface);
+        rig.app.surface = Some(surface);
+        rig.app.opened = Instant::now();
+        rig.app.toast = Some(Toast {
+            port: rig.app.advice[0].subject().into(),
+            title: "SSD".into(),
+            body: "…".into(),
+            test: false,
+        });
+        rig.settle();
+        rig.click(name);
+        assert_eq!(
+            (rig.app.want, rig.app.page),
+            (Some(Surface::Window), page),
+            "{name}"
+        );
+    }
+}
+#[test]
+fn a_replay_never_touches_a_drive() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    rig.app.demo = false;
+    let d = rig.app.snap.volumes()[0].1.clone();
+    assert!(!rig.app.can_eject(&d));
+    rig.click("Speed test");
+    rig.settle();
+    assert!(rig.find("Start test").is_none() && rig.find("Test again").is_none());
+}
+#[test]
 fn removing_target_cancels_pending_consent() {
-    let (mut a, ctx) = fixture(false);
-    let (p, d, v) = a.snap.volumes()[0];
-    let t = TestTarget {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    let a = &mut rig.app;
+    let snap = a.snap.clone();
+    let (p, d, v) = snap.volumes()[0];
+    let target = TestTarget {
         volume: v.clone(),
         record: Record {
             device: d.key(),
@@ -82,122 +270,142 @@ fn removing_target_cancels_pending_consent() {
             ..Default::default()
         },
     };
-    assert!(a.present(&t));
+    assert!(a.present(&target));
     a.bench.consent = Some(Consent {
-        target: t,
-        bytes: 256 * disk_bench::MIB,
+        target,
+        bytes: 1,
         typed: String::new(),
         checked: false,
     });
-    a.notify(&ctx, Event::Scan(Arc::default(), Arc::default()));
+    a.receive(Msg::Scan(Arc::default(), Arc::default()));
     assert!(a.bench.consent.is_none());
     assert_eq!(a.bench.error, Some(Failure::Changed));
 }
 
-// Set USBSCAPE_RENDER_DIR to a scratch directory to exercise wgpu offscreen.
+// Set USBSCAPE_RENDER_DIR to a scratch directory to see every page as PNG.
 #[test]
 #[ignore = "requires a wgpu adapter and USBSCAPE_RENDER_DIR"]
-fn render_reference_views() {
-    let dir = std::env::var_os("USBSCAPE_RENDER_DIR").expect("set USBSCAPE_RENDER_DIR");
+fn render_every_view() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("USBSCAPE_RENDER_DIR").expect("set USBSCAPE_RENDER_DIR"),
+    );
+    let only = std::env::var("USBSCAPE_RENDER_ONLY").unwrap_or_default();
     let instance = wgpu::Instance::default();
-    let state = pollster::block_on(RenderState::create(
-        &Default::default(),
-        &instance,
-        None,
-        None,
-        1,
-        false,
-    ))
-    .unwrap();
-    let (d, q) = (&state.device, &state.queue);
-    let (mut a, ctx) = fixture(true);
-    a.shader = Some(Glass::new(&state));
-    a.effects = (true, true, true);
-    for (name, page, w, h) in [
-        ("map", Page::Map, 1344, 820),
-        ("test", Page::Bench, 1280, 768),
-        ("settings", Page::Settings, 960, 640),
-        ("flyout", Page::Map, 768, 600),
-    ] {
-        a.page = page;
-        a.panel = name == "flyout";
-        a.settings.expert = name == "map";
-        let mut renderer = state.renderer.write();
-        let mut out = ctx.run(input(w, h), |ctx| a.frame(ctx));
-        out.append(ctx.run(input(w, h), |ctx| a.frame(ctx)));
-        let desc = ScreenDescriptor {
-            size_in_pixels: [w, h],
-            pixels_per_point: 1.,
-        };
-        let primitives = ctx.tessellate(out.shapes, 1.);
-        for (id, delta) in out.textures_delta.set {
-            renderer.update_texture(d, q, id, &delta)
-        }
-        let mut encoder = d.create_command_encoder(&Default::default());
-        let extra = renderer.update_buffers(d, q, &mut encoder, &primitives, &desc);
-        let size = wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        };
-        let tex = d.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: state.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        {
-            let view = tex.create_view(&Default::default());
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                })
-                .forget_lifetime();
-            renderer.render(&mut pass, &primitives, &desc);
-        }
-        let buf = d.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: u64::from(w * h * 4),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        encoder.copy_texture_to_buffer(
-            tex.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(w * 4),
-                    rows_per_image: None,
-                },
-            },
-            size,
+    let config = Default::default();
+    let base = pollster::block_on(RenderState::create(
+        &config, &instance, None, None, 1, false,
+    ));
+    let base = base.unwrap();
+    type Prepare = fn(&mut Rig);
+    let views: [(&str, Vec2, Prepare); 14] = [
+        ("map", vec2(1440., 900.), |_| {}),
+        ("map-assistant", vec2(1440., 900.), |r| r.app.select.clear()),
+        ("map-small", vec2(960., 620.), |_| {}),
+        ("map-dark", vec2(1440., 900.), |r| {
+            r.app.settings.theme = Theme::Dark
+        }),
+        ("map-lens", vec2(1440., 900.), |r| {
+            r.app.map.lens = true;
+            r.frame(vec![Event::PointerMoved(pos2(560., 420.))]);
+        }),
+        ("technical", vec2(1440., 900.), |r| r.app.technical = true),
+        ("bench", vec2(1440., 900.), |r| r.click("Testuj prędkość")),
+        ("consent", vec2(1440., 900.), |r| {
+            r.app.page = Page::Bench;
+            r.settle();
+            r.click("Testuj ponownie");
+        }),
+        ("cables", vec2(1440., 900.), |r| {
+            r.click("Testuj prędkość");
+            r.click("Porównaj kable");
+        }),
+        ("history", vec2(1440., 900.), |r| r.app.page = Page::History),
+        ("connections", vec2(1440., 900.), |r| {
+            r.app.page = Page::History;
+            r.app.connections = true;
+        }),
+        ("settings", vec2(1440., 1100.), |r| {
+            r.app.page = Page::Settings;
+            r.app.case = true;
+        }),
+        ("panel", vec2(768., 684.), |r| {
+            r.app.place = Some(platform_place(Surface::Panel));
+            r.app.surface = Some(Surface::Panel);
+            r.app.want = r.app.surface;
+        }),
+        ("toast", vec2(440., 228.), |r| {
+            r.app.place = Some(platform_place(Surface::Toast));
+            r.app.surface = Some(Surface::Toast);
+            r.app.want = r.app.surface;
+            r.app.opened = Instant::now();
+            let tip = r.app.tip(&r.app.advice[0].clone()).unwrap();
+            let port = r.app.advice[0].subject().into();
+            r.app.toast = Some(Toast {
+                port,
+                title: tip.title,
+                body: tip.body,
+                test: false,
+            });
+        }),
+    ];
+    for (name, size, prepare) in views.into_iter().filter(|v| v.0.starts_with(&only)) {
+        let state = separate(&base);
+        let mut rig = Rig::new(true, size);
+        // The atlas was already handed out during the first frames.
+        let atlas = rig.ctx.fonts(|f| f.image());
+        let full = egui::epaint::ImageDelta::full(
+            egui::ImageData::Color(atlas.into()),
+            egui::TextureOptions::LINEAR,
         );
-        q.submit(extra.into_iter().chain([encoder.finish()]));
-        buf.slice(..)
-            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
-        d.poll(wgpu::PollType::Wait).unwrap();
-        let bytes = buf.slice(..).get_mapped_range();
-        assert!(bytes.iter().any(|b| *b < 90));
-        image::save_buffer(
-            std::path::Path::new(&dir).join(format!("{name}.png")),
-            &bytes,
-            w,
-            h,
-            image::ColorType::Rgba8,
-        )
-        .unwrap();
+        let id = egui::TextureId::default();
+        state
+            .renderer
+            .write()
+            .update_texture(&state.device, &state.queue, id, &full);
+        rig.state = Some(state.clone());
+        rig.app.engine = Some(Engine::new(&state));
+        rig.app.settings.quality = Quality::Glass;
+        prepare(&mut rig);
+        rig.settle();
+        let (w, h) = (size.x as u32, size.y as u32);
+        let texture = offscreen(&state, w, h);
+        let view = texture.create_view(&Default::default());
+        let mut encoder = state.device.create_command_encoder(&Default::default());
+        let shapes = std::mem::take(&mut rig.shapes);
+        paint_to(
+            &state,
+            &rig.ctx,
+            &mut encoder,
+            &view,
+            [w, h],
+            shapes,
+            rig.app.pal.paper,
+        );
+        state.queue.submit([encoder.finish()]);
+        let rgba = read_back(&state, &texture, w, h).unwrap();
+        assert!(rgba.iter().any(|b| *b < 90));
+        let path = dir.join(format!("{name}.png"));
+        image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).unwrap();
+        if name == "bench" {
+            let t = rig.app.history[0].clone();
+            let v = bench::verdict(&t, None, Lang(true), Palette::new(false));
+            let png = picture(&state, &t, &v, "PC, port 5", Lang(true)).unwrap();
+            std::fs::write(dir.join("card.png"), png).unwrap();
+        }
+    }
+}
+fn platform_place(surface: Surface) -> Place {
+    let panel = surface == Surface::Panel;
+    let pane = if panel {
+        vec2(720., 596.)
+    } else {
+        vec2(392., 180.)
+    };
+    let icon = Rect::from_center_size(pos2(554., 660.), vec2(32., 40.));
+    Place {
+        size: pane + vec2(48., if panel { 88. } else { 48. }),
+        pane: Rect::from_min_size(pos2(24., 24.), pane),
+        icon: panel.then_some(icon),
+        behind: None,
     }
 }

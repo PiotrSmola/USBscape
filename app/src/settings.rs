@@ -1,0 +1,210 @@
+//! Settings: a label on the left, words to choose from on the right.
+use crate::{theme::*, widgets::*, *};
+use egui::*;
+
+impl App {
+    pub fn settings_view(&mut self, ui: &mut Ui, r: Rect) {
+        let (l, pal) = (self.lang, self.pal);
+        let width = (r.width() - 48.).min(860.);
+        let left = ((r.width() - width) * 0.5).max(24.);
+        let area = Rect::from_min_max(pos2(left, 0.), pos2(left + width, r.bottom()));
+        scroll(ui, "settings", area, |ui, r| {
+            let p = ui.painter().clone();
+            let mut y = r.top() + 119.;
+            let x = r.left() + 250.;
+            text(
+                &p,
+                pos2(r.left(), y),
+                l.t("Settings", "Ustawienia"),
+                32.,
+                true,
+                pal.ink,
+            );
+            y += 42.;
+            let line = |y: &mut f32, name: &str| {
+                p.hline(r.x_range(), *y, Stroke::new(1.0_f32, pal.line));
+                text(&p, pos2(r.left(), *y + 26.), name, 14., true, pal.ink);
+                *y += 52.;
+                pos2(x, *y - 26.)
+            };
+            let at = line(&mut y, "Język / Language");
+            let items = [(true, "Polski"), (false, "English")];
+            words(ui, "lang", at, &mut self.settings.polish, &items, pal);
+            let at = line(&mut y, l.t("Theme", "Motyw"));
+            let mut theme = match self.settings.theme {
+                storage::Theme::System => 0,
+                storage::Theme::Light => 1,
+                storage::Theme::Dark => 2,
+            };
+            let items = [
+                (0, l.t("Like the system", "Jak w systemie")),
+                (1, l.t("Light", "Jasny")),
+                (2, l.t("Dark", "Ciemny")),
+            ];
+            words(ui, "theme", at, &mut theme, &items, pal);
+            self.settings.theme = [
+                storage::Theme::System,
+                storage::Theme::Light,
+                storage::Theme::Dark,
+            ][theme]
+                .clone();
+            let at = line(&mut y, l.t("Glass", "Szkło"));
+            let all = [Quality::Auto, Quality::Glass, Quality::Matte, Quality::Flat];
+            let mut q = all
+                .iter()
+                .position(|q| *q == self.settings.quality)
+                .unwrap_or(0);
+            let items = [
+                (0, l.t("Automatic", "Automatycznie")),
+                (1, l.t("Full", "Pełne")),
+                (2, l.t("Frosted", "Matowe")),
+                (3, l.t("Off", "Wyłączone")),
+            ];
+            words(ui, "quality", at, &mut q, &items, pal);
+            self.settings.quality = all[q].clone();
+            if q == 0 {
+                let now = match self.finish() {
+                    Finish::Glass => l.t("now: full", "teraz: pełne"),
+                    Finish::Matte => l.t("now: frosted", "teraz: matowe"),
+                    Finish::Flat => l.t("now: off", "teraz: wyłączone"),
+                };
+                right(&p, pos2(r.right() - 4., at.y), now, 12., false, pal.sub);
+            }
+            let at = line(&mut y, l.t("Motion", "Ruch"));
+            let s = l.t("Animate changes on the map", "Animuj zmiany na mapie");
+            toggle(ui, at, &mut self.settings.motion, s, pal);
+            if self.tray || self.demo {
+                let title = l.t("Background", "Praca w tle");
+                let at = line(&mut y, title);
+                let s = l.t("Start with Windows", "Uruchamiaj z systemem");
+                toggle(ui, at, &mut self.settings.autostart, s, pal);
+                y += 34.;
+                let at = pos2(x, at.y + 34.);
+                let s = l.t(
+                    "Tell me when a device is slow or fails",
+                    "Powiadamiaj, gdy urządzenie działa wolno lub nie działa",
+                );
+                toggle(ui, at, &mut self.settings.notifications, s, pal);
+                y += 34.;
+                let at = pos2(x, at.y + 34.);
+                let s = l.t(
+                    "Offer a test when I plug in a drive",
+                    "Proponuj test po wpięciu nośnika",
+                );
+                toggle(ui, at, &mut self.settings.prompt, s, pal);
+                let at = line(&mut y, l.t("Shortcut", "Skrót panelu"));
+                let w = text(&p, at, "Win + Shift +", 13.5, false, pal.ink);
+                let area = rect(at.x + w + 10., at.y - 15., 26., 28.);
+                let mut key = self.settings.hotkey.clone();
+                field(ui, area, &mut key, "U", pal);
+                // Keep only the last letter, and allow an empty field.
+                let key = key.chars().rfind(char::is_ascii_alphabetic);
+                self.settings.hotkey = key
+                    .map(|c| c.to_ascii_uppercase().into())
+                    .unwrap_or_default();
+            }
+            let at = line(&mut y, l.t("Ports on the case", "Porty na obudowie"));
+            let s = l.t("Show the layout", "Pokaż rozmieszczenie");
+            toggle(ui, at, &mut self.case, s, pal);
+            if self.case {
+                y = self.case_view(ui, r, y);
+            }
+            let at = line(&mut y, l.t("Diagnostics", "Diagnostyka"));
+            let s = l.t("Save a report", "Zapisz raport");
+            if link(ui, "report", at, s, pal.brand).clicked() {
+                self.report()
+            }
+            let s = l.t(
+                "A ZIP with the USB tree, serial numbers and drive names. Nothing is sent anywhere.",
+                "ZIP z drzewem USB, numerami seryjnymi i nazwami dysków. Nic nie jest nigdzie wysyłane.",
+            );
+            y += para(
+                &p,
+                pos2(x, at.y + 16.),
+                s,
+                12.5,
+                false,
+                r.right() - x,
+                pal.sub,
+            );
+            let at = line(&mut y, "USBscape");
+            let s = format!("{} {}", l.t("version", "wersja"), env!("CARGO_PKG_VERSION"));
+            let w = text(&p, at, &s, 13.5, false, pal.ink);
+            if self.tray {
+                let s = l.t("Quit", "Zakończ");
+                if link(ui, "quit", at + vec2(w + 24., 0.), s, pal.warn).clicked() {
+                    self.leave()
+                }
+            }
+            y + 30. - r.top()
+        });
+    }
+    /// Drag sockets to where they are on the real computer.
+    fn case_view(&mut self, ui: &mut Ui, r: Rect, y: f32) -> f32 {
+        let (l, pal) = (self.lang, self.pal);
+        let p = ui.painter().clone();
+        let s = l.t(
+            "Drag each port to where it sits on your computer. Click one to name it.",
+            "Przeciągnij porty tam, gdzie są w Twoim komputerze. Kliknij port, żeby go nazwać.",
+        );
+        para(&p, pos2(r.left(), y), s, 13., false, r.width(), pal.sub);
+        let case = rect(r.left(), y + 30., r.width() - 6., 250.);
+        let edge = Stroke::new(2.0_f32, pal.ink);
+        p.rect(case, 22, pal.card, edge, StrokeKind::Inside);
+        let inner = case.shrink2(vec2(74., 34.));
+        let snap = self.snap.clone();
+        let external: Vec<_> = snap
+            .roots
+            .iter()
+            .flat_map(|h| &h.ports)
+            .filter(|p| !p.internal)
+            .collect();
+        for (i, port) in external.iter().enumerate() {
+            let mut label = self.labels.get(&port.key).cloned().unwrap_or_default();
+            let [kx, ky] = label
+                .position
+                .unwrap_or([(i % 5) as f32 / 4., ((i / 5) as f32 / 2.).min(1.)]);
+            let c = inner.min + inner.size() * vec2(kx, ky);
+            let area = Rect::from_center_size(c, vec2(136., 52.));
+            let id = ui.make_persistent_id(("case", &port.key));
+            let res = ui
+                .interact(area, id, Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::Grab);
+            let color = match &port.device {
+                Some(d) if d.limited() || d.failed() => ORANGE,
+                Some(d) => pal.speed(d.speed),
+                None => pal.faint,
+            };
+            if res.hovered() || res.dragged() {
+                p.rect_filled(area, 10, pal.hover);
+            }
+            let socket = Rect::from_center_size(c - vec2(0., 9.), vec2(36., 18.));
+            icons::socket(
+                &p,
+                socket,
+                color,
+                pal.card,
+                port.type_c,
+                port.device.is_some(),
+            );
+            let name = self.port_name(port);
+            let g = galley(&p, &name, 12., port.device.is_some(), pal.ink, 128.);
+            p.galley(c + vec2(g.size().x * -0.5, 5.), g, pal.ink);
+            if res.dragged()
+                && let Some(at) = res.interact_pointer_pos()
+            {
+                let k = ((at - inner.min) / inner.size()).clamp(Vec2::ZERO, Vec2::splat(1.));
+                label.position = Some([k.x, k.y]);
+                self.labels.insert(port.key.clone(), label.clone());
+            }
+            if res.drag_stopped() {
+                self.label_port(&port.key, label)
+            }
+            if res.clicked() {
+                self.select(&port.key);
+                self.page = Page::Map;
+            }
+        }
+        case.bottom() + 24.
+    }
+}

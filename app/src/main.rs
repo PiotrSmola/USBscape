@@ -1,28 +1,42 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod bench;
+mod cable;
 mod demo;
+mod export;
+mod glass;
+mod history;
+mod icons;
+mod inspector;
 mod map;
-mod paint;
+mod panel;
 mod platform;
+mod settings;
 #[cfg(test)]
 mod tests;
-mod views;
+mod theme;
+mod widgets;
+mod window;
+mod words;
 mod worker;
 
 use disk_bench::{Failure, Profile, Progress, Sample};
-use egui::{self, Context, ViewportCommand as Cmd, vec2};
-use paint::{Glass, Palette};
+use egui::{self, Context, Pos2, Rect, Vec2, ViewportCommand as Cmd, vec2};
+use glass::{Engine, Finish};
 use std::{
-    collections::{BTreeMap, HashSet},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     time::{Duration, Instant},
 };
-use storage::{Label, Record, Settings, Store, Theme};
-use usb_core::{Capture, Details, Snapshot, Volume};
-use worker::{Event, Request};
+use storage::{Cable, Change, Label, Quality, Record, Settings, Store, Theme};
+use theme::Palette;
+use usb_core::{Advice, Capture, Details, Snapshot, Volume};
+use worker::{Mail, Msg, Request};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 enum Page {
@@ -32,29 +46,54 @@ enum Page {
     History,
     Settings,
 }
+/// At most one window exists. With none, the process only waits for messages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Surface {
+    Window,
+    Panel,
+    Toast,
+}
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(unix, allow(dead_code))]
 enum Action {
     Toggle,
-    Panel,
     Map,
     Test,
     Settings,
     Quit,
     KeyError,
 }
+/// Where the system put a panel or toast, in points from the window corner.
+#[derive(Clone)]
+struct Place {
+    size: Vec2,
+    pane: Rect,
+    /// The tray icon, when the panel can flow out of it.
+    icon: Option<Rect>,
+    /// What was on the screen behind the window.
+    #[cfg_attr(unix, allow(dead_code))]
+    behind: Option<egui::ColorImage>,
+}
 #[derive(Default)]
 struct MapState {
     zoom: f32,
-    pan: egui::Vec2,
+    pan: Vec2,
     folded: HashSet<String>,
     empty_hidden: bool,
     internal: bool,
     disks: bool,
+    filters: bool,
     lens: bool,
-    case: bool,
     fit: bool,
-    old: Option<(Arc<Snapshot>, Instant)>,
+    size: Vec2,
+    /// Pan until the selection is visible.
+    reveal: bool,
+    /// Assistant panel closed by the user.
+    quiet: bool,
+    /// Ports whose device just arrived, and cards that just left.
+    fresh: HashSet<String>,
+    ghosts: Vec<(Pos2, String, Instant)>,
+    seen: HashMap<String, (Pos2, String)>,
 }
 #[derive(Clone, Default)]
 struct TestTarget {
@@ -71,12 +110,34 @@ struct Consent {
 struct Bench {
     target: String,
     profile: Profile,
+    cables: bool,
     consent: Option<Consent>,
     active: Option<(TestTarget, Arc<AtomicBool>)>,
     samples: Vec<Sample>,
     progress: Option<Progress>,
     result: Option<Record>,
     error: Option<Failure>,
+}
+/// A line at the bottom of the window, sometimes with one thing to do.
+struct Notice {
+    text: String,
+    action: Option<(String, Deed)>,
+    since: Instant,
+}
+#[derive(Clone)]
+enum Deed {
+    Reveal(std::path::PathBuf),
+    Eject {
+        instance: String,
+        name: String,
+        drives: Vec<String>,
+    },
+}
+struct Toast {
+    port: String,
+    title: String,
+    body: String,
+    test: bool,
 }
 #[derive(Clone, Copy)]
 struct Lang(bool);
@@ -87,212 +148,521 @@ impl Lang {
 }
 struct App {
     settings: Settings,
+    saved: Settings,
     store: Option<Arc<Store>>,
     labels: BTreeMap<String, Label>,
     history: Vec<Record>,
+    log: Vec<storage::Event>,
+    cables: Vec<Cable>,
     lang: Lang,
     pal: Palette,
-    shader: Option<Glass>,
+    engine: Option<Engine>,
+    /// Animations, transparency, and power for full effects.
     effects: (bool, bool, bool),
+    /// Smoothed frame time in milliseconds.
+    frame_ms: f32,
     snap: Arc<Snapshot>,
+    advice: Vec<Advice>,
     capture: Option<Arc<Capture>>,
     replay: bool,
+    demo: bool,
     select: String,
     label: String,
     search: String,
     details: BTreeMap<String, Details>,
-    more: bool,
+    technical: bool,
     page: Page,
+    connections: bool,
     map: MapState,
+    case: bool,
     bench: Bench,
+    cable: cable::State,
     req: Sender<Request>,
-    events: Receiver<Event>,
-    tx: Sender<Event>,
-    actions: Receiver<Action>,
+    mail: Mail,
+    inbox: Receiver<Msg>,
     tray: bool,
-    panel: bool,
+    surface: Option<Surface>,
+    want: Option<Surface>,
+    place: Option<Place>,
+    behind: Option<egui::TextureId>,
+    window_size: Option<Vec2>,
     pinned: bool,
-    hidden: bool,
     quit: bool,
-    initial: bool,
-    shown: Instant,
+    opened: Instant,
+    closed: Option<Instant>,
     focused: bool,
-    message: Option<String>,
+    notice: Option<Notice>,
+    toast: Option<Toast>,
+    plot: Option<bench::Plot>,
     recent: String,
-    diag_path: Option<std::path::PathBuf>,
 }
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, replay: Option<Capture>) -> Self {
-        let ctx = &cc.egui_ctx;
-        paint::fonts(ctx);
-        let store = storage::location()
-            .ok()
-            .and_then(|dir| Store::open(dir).ok())
-            .map(Arc::new);
-        let pl = platform::polish();
-        let settings = store
-            .as_ref()
-            .and_then(|s| s.settings(pl).ok())
-            .unwrap_or(Settings {
-                polish: pl,
-                ..Default::default()
-            });
-        let (actions_tx, actions) = mpsc::channel();
-        let tray = replay.is_none() && platform::start(cc, actions_tx, &settings);
-        let panel = tray && !arg("--map");
-        let (tx, events) = mpsc::channel();
-        let req = worker::spawn(ctx.clone(), tx.clone(), replay.clone());
-        let mut app = Self::state(settings, store, req, events, tx, actions);
-        app.replay = replay.is_some();
-        app.shader = cc.wgpu_render_state.as_ref().map(Glass::new);
-        app.tray = tray;
-        app.panel = panel;
-        app.hidden = tray && arg("--background");
-        app
-    }
-    fn state(
+    fn new(
         settings: Settings,
         store: Option<Arc<Store>>,
         req: Sender<Request>,
-        events: Receiver<Event>,
-        tx: Sender<Event>,
-        actions: Receiver<Action>,
+        mail: Mail,
+        inbox: Receiver<Msg>,
     ) -> Self {
+        let db = store.as_ref();
         let lang = Lang(settings.polish);
-        let labels = store
-            .as_ref()
-            .and_then(|db| db.labels().ok())
-            .unwrap_or_default();
-        let history = store
-            .as_ref()
-            .and_then(|db| db.history().ok())
-            .unwrap_or_default();
-        let message = store.is_none().then(|| {
-            lang.t(
-                "Local storage unavailable. Changes will last for this session only.",
-                "Pamięć lokalna niedostępna. Zmiany tylko na czas sesji.",
-            )
-            .into()
-        });
-        Self {
+        let mut app = Self {
+            labels: db.and_then(|d| d.labels().ok()).unwrap_or_default(),
+            history: db.and_then(|d| d.history().ok()).unwrap_or_default(),
+            log: db.and_then(|d| d.events().ok()).unwrap_or_default(),
+            cables: db.and_then(|d| d.cables().ok()).unwrap_or_default(),
+            saved: settings.clone(),
             settings,
             store,
-            labels,
-            history,
             lang,
             pal: Palette::new(false),
-            shader: None,
+            engine: None,
             effects: platform::effects(),
+            frame_ms: 0.,
             snap: Arc::default(),
+            advice: vec![],
             capture: None,
             replay: false,
+            demo: false,
             select: String::new(),
             label: String::new(),
             search: String::new(),
             details: BTreeMap::new(),
-            more: false,
+            technical: false,
             page: Page::Map,
+            connections: false,
             map: MapState {
                 zoom: 1.,
                 fit: true,
                 ..Default::default()
             },
+            case: false,
             bench: Bench::default(),
+            cable: cable::State::default(),
             req,
-            events,
-            tx,
-            actions,
+            mail,
+            inbox,
             tray: false,
-            panel: false,
+            surface: None,
+            want: Some(Surface::Window),
+            place: None,
+            behind: None,
+            window_size: None,
             pinned: false,
-            hidden: false,
             quit: false,
-            initial: true,
-            shown: Instant::now(),
+            opened: Instant::now(),
+            closed: None,
             focused: false,
-            message,
+            notice: None,
+            toast: None,
+            plot: None,
             recent: String::new(),
-            diag_path: None,
+        };
+        if app.store.is_none() && !cfg!(test) {
+            app.say(lang.t(
+                "Local storage is unavailable. Changes last until you close the app.",
+                "Pamięć lokalna jest niedostępna. Zmiany znikną po zamknięciu aplikacji.",
+            ));
+        }
+        app
+    }
+    fn say(&mut self, text: impl Into<String>) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            action: None,
+            since: Instant::now(),
+        });
+    }
+    fn trouble(&mut self, e: impl std::fmt::Display) {
+        let e = e.to_string();
+        if let Some(db) = &self.store {
+            db.log(&e)
+        }
+        let what = self.lang.t("That did not work", "Nie udało się");
+        self.say(format!("{what}: {e}"));
+    }
+    fn motion(&self) -> bool {
+        self.settings.motion && self.effects.0
+    }
+    fn finish(&self) -> Finish {
+        match self.settings.quality {
+            Quality::Flat => Finish::Flat,
+            Quality::Matte => Finish::Matte,
+            Quality::Glass => Finish::Glass,
+            Quality::Auto => match &self.engine {
+                Some(e) if self.effects.1 && !e.software() => {
+                    if self.effects.2 && self.frame_ms < 8. {
+                        Finish::Glass
+                    } else {
+                        Finish::Matte
+                    }
+                }
+                _ => Finish::Flat,
+            },
         }
     }
     fn select(&mut self, key: &str) {
+        if self.select != key {
+            self.technical = self.settings.expert;
+        }
+        self.map.reveal = true;
         self.select = key.into();
-        self.more = self.settings.expert;
         self.label = self
             .labels
             .get(key)
             .map(|l| l.name.clone())
             .unwrap_or_default();
+        self.ask_details(key);
+    }
+    fn ask_details(&self, key: &str) {
         if let Some(p) = self.snap.find(key)
             && p.device.is_some()
             && !self.replay
             && !self.details.contains_key(key)
         {
-            let _ = self
-                .req
-                .send(Request::Details(self.snap.generation, Box::new(p.clone())));
+            let port = Box::new(p.clone());
+            let _ = self.req.send(Request::Details(self.snap.generation, port));
         }
     }
     fn label_port(&mut self, key: &str, label: Label) {
         if let Some(db) = &self.store
             && let Err(e) = db.label(key, &label)
         {
-            self.message = Some(e.to_string())
+            self.trouble(e)
         }
         self.labels.insert(key.into(), label);
     }
-    fn notify(&mut self, ctx: &Context, event: Event) {
+    fn power(&self, key: &str) -> Option<u16> {
+        self.details.get(key)?.power_ma
+    }
+    /// Details arrive after the scan and can reveal a higher top speed.
+    fn enrich(&mut self) {
+        fn walk(hub: &mut usb_core::Hub, details: &BTreeMap<String, Details>) {
+            for p in &mut hub.ports {
+                let Some(d) = &mut p.device else { continue };
+                if let Some(max) = details.get(&p.key).and_then(|f| f.max_speed) {
+                    d.max_speed = d.max_speed.max(max)
+                }
+                if let Some(h) = &mut d.hub {
+                    walk(h, details)
+                }
+            }
+        }
+        for h in &mut Arc::make_mut(&mut self.snap).roots {
+            walk(h, &self.details)
+        }
+        self.advice = self.snap.advice(|k| self.power(k));
+        let level = self.level();
+        if self.tray {
+            platform::status(level)
+        }
+    }
+    /// Badge of the tray icon: 0 fine, 1 slower than possible, 2 failed.
+    fn level(&self) -> u8 {
+        let failed = |p: &&usb_core::Port| p.device.as_ref().is_some_and(|d| d.failed());
+        if self.snap.ports().iter().any(failed) {
+            2
+        } else {
+            u8::from(!self.advice.is_empty())
+        }
+    }
+    fn scanned(&mut self, capture: Arc<Capture>, snap: Arc<Snapshot>) {
+        let first = self.snap.generation == 0;
+        let old = std::mem::replace(&mut self.snap, snap);
+        let diff = self.snap.diff(&old);
+        self.capture = Some(capture);
+        for k in diff.added.iter().chain(&diff.removed).chain(&diff.changed) {
+            self.details.remove(k);
+        }
+        for p in self.snap.ports() {
+            // Unix reads details during the scan.
+            if let Some(f) = p.device.as_ref().and_then(|d| d.id.facts.as_ref()) {
+                self.details.insert(p.key.clone(), f.clone());
+            }
+        }
+        self.enrich();
+        if first {
+            self.map.fit = true;
+        } else {
+            self.record(&old, &diff);
+            self.map.fresh.extend(diff.added.iter().cloned());
+            for k in &diff.removed {
+                if let Some((pos, name)) = self.map.seen.remove(k) {
+                    self.map.ghosts.push((pos, name, Instant::now()))
+                }
+            }
+        }
+        let snap = self.snap.clone();
+        for p in snap.ports() {
+            let Some(d) = &p.device else { continue };
+            let hungry = d.hub.as_ref().is_some_and(|h| h.bus_powered);
+            if d.speed >= usb_core::Speed::Super {
+                self.ask_details(&p.key)
+            }
+            for child in d.hub.iter().filter(|_| hungry).flat_map(|h| &h.ports) {
+                self.ask_details(&child.key)
+            }
+        }
+        let gone = self
+            .snap
+            .find(&self.select)
+            .is_none_or(|p| p.device.is_none());
+        if gone && diff.removed.contains(&self.select) || self.snap.find(&self.select).is_none() {
+            self.select.clear()
+        }
+        if self.surface == Some(Surface::Panel) {
+            self.pick()
+        }
+        if let Some((t, stop)) = &self.bench.active
+            && !self.present(t)
+        {
+            stop.store(true, Ordering::Relaxed)
+        }
+        if self
+            .bench
+            .consent
+            .as_ref()
+            .is_some_and(|c| !self.present(&c.target))
+        {
+            self.bench.consent = None;
+            self.bench.error = Some(Failure::Changed)
+        }
+        self.cable_scan(&diff.added);
+        if !first {
+            self.announce(&diff)
+        }
+    }
+    /// Select something useful for the panel.
+    fn pick(&mut self) {
+        if !self.select.is_empty() {
+            return;
+        }
+        let ports = self.snap.ports();
+        let best = ports
+            .iter()
+            .filter(|p| p.device.is_some())
+            .max_by_key(|p| p.device.as_ref().map(|d| (d.disk(), d.speed)));
+        if let Some(k) = best.map(|p| p.key.clone()) {
+            self.select(&k)
+        }
+    }
+    fn record(&mut self, old: &Snapshot, diff: &usb_core::Diff) {
+        let timestamp = storage::now();
+        let event = |s: &Snapshot, key: &String, change| {
+            let d = s.find(key)?.device.as_ref()?;
+            Some(storage::Event {
+                timestamp,
+                change,
+                device: d.key(),
+                name: d.id.name.clone(),
+                port: key.clone(),
+                speed: d.speed,
+                failed: d.failed(),
+            })
+        };
+        let gone = diff
+            .removed
+            .iter()
+            .filter_map(|k| event(old, k, Change::Disconnected));
+        let came = diff
+            .added
+            .iter()
+            .filter_map(|k| event(&self.snap, k, Change::Connected));
+        let changed = diff.changed.iter().filter_map(|k| {
+            // A new drive letter is not a connection change.
+            let (a, b) = (
+                event(old, k, Change::Changed)?,
+                event(&self.snap, k, Change::Changed)?,
+            );
+            (a.speed != b.speed || a.failed != b.failed).then_some(b)
+        });
+        let events: Vec<_> = gone.chain(came).chain(changed).collect();
+        if events.is_empty() {
+            return;
+        }
+        if let Some(db) = &self.store
+            && let Err(e) = db.record(&events)
+        {
+            self.trouble(e)
+        }
+        self.log.splice(0..0, events.into_iter().rev());
+        self.log.truncate(4000);
+    }
+    /// How many times this device dropped out in the last hour, if that is odd.
+    fn dropouts(&self, device: &str) -> Option<usize> {
+        let since = storage::now().saturating_sub(3_600_000);
+        Some(storage::dropouts(&self.log, device, since)).filter(|n| *n >= 3)
+    }
+    fn announce(&mut self, diff: &usb_core::Diff) {
         let l = self.lang;
-        match event{
-            Event::Scan(c,s)=>{
-                let diff=s.diff(&self.snap);
-                let old=self.snap.generation>0;
-                if old && self.effects.0 && self.settings.motion && (!diff.added.is_empty() || !diff.removed.is_empty()){
-                    self.map.old=Some((self.snap.clone(),Instant::now()));
+        let mut found = None;
+        for key in diff.added.iter().chain(&diff.changed) {
+            let Some((p, d)) = self
+                .snap
+                .find(key)
+                .and_then(|p| Some((p, p.device.as_ref()?)))
+            else {
+                continue;
+            };
+            if !d.id.volumes.is_empty() {
+                self.recent = key.clone()
+            }
+            let advice = self.advice.iter().find(|a| a.subject() == key);
+            let toast = |title: String, body: String, test| Toast {
+                port: key.clone(),
+                title,
+                body,
+                test,
+            };
+            if d.failed() && self.settings.notifications {
+                let title = match l.0 {
+                    true => format!("{} nie działa", d.id.name),
+                    false => format!("{} does not work", d.id.name),
+                };
+                found = Some(toast(title, self.verdict(p, d).body, false));
+                break;
+            }
+            if let Some(tip) = advice.and_then(|a| self.tip(a))
+                && self.settings.notifications
+            {
+                found = Some(toast(tip.title, tip.body, false));
+            } else if found.is_none() && !d.id.volumes.is_empty() && self.settings.prompt {
+                let title = d.id.name.clone();
+                let body = l.t(
+                    "Check how fast it really is?",
+                    "Sprawdzić, jak szybki jest naprawdę?",
+                );
+                found = Some(toast(title, body.into(), true));
+            }
+        }
+        if let Some(t) = found
+            && self.tray
+            && matches!(self.surface, None | Some(Surface::Toast))
+            && self.want != Some(Surface::Panel)
+            && platform::accepts_toast()
+        {
+            self.toast = Some(t);
+            self.opened = Instant::now();
+            self.want = Some(Surface::Toast);
+        }
+    }
+    fn receive(&mut self, msg: Msg) {
+        let l = self.lang;
+        match msg {
+            Msg::Scan(c, s) => self.scanned(c, s),
+            Msg::Details(g, k, d) => {
+                if g == self.snap.generation {
+                    self.details.insert(k, d);
+                    self.enrich();
                 }
-                let mut status=0;
-                let mut notice=None;
-                for p in s.ports(){
-                    if let Some(d)=&p.device{
-                        let problem=if d.failed(){2}else if d.limited(){1}else{0};
-                        status=status.max(problem);
-                        if diff.added.contains(&p.key)||diff.changed.contains(&p.key){
-                            if !d.id.volumes.is_empty(){self.recent=p.key.clone()}
-                            if problem!=0&&self.settings.notifications || d.disk()&&self.settings.prompt{
-                                let info=match problem{2=>l.t("Device error","Błąd urządzenia"),1=>l.t("Slower USB connection","Wolniejsze połączenie USB"),_=>l.t("Run a speed test?","Przetestować nośnik?")};
-                                notice=Some(format!("{} · {info}",d.id.name));
-                            }
+            }
+            Msg::Progress(p) => {
+                self.bench.samples.extend(p.sample.clone());
+                self.bench.progress = Some(p);
+            }
+            Msg::Finished(result) => {
+                self.bench.active = None;
+                self.bench.progress = None;
+                match result {
+                    Ok(record) => {
+                        if let Some(db) = &self.store
+                            && let Err(e) = db.add(&record)
+                        {
+                            self.trouble(e)
                         }
+                        self.cable_measured(&record);
+                        self.history.insert(0, record.clone());
+                        self.bench.result = Some(record);
+                    }
+                    Err(e) => {
+                        if let Some(db) = &self.store {
+                            db.log(&format!("{e:?}"))
+                        }
+                        self.cable.running = false;
+                        self.bench.error = Some(e);
                     }
                 }
-                if self.tray{platform::status(status,if old{notice.as_deref()}else{None})}
-                self.snap=s;self.capture=Some(c);
-                for k in diff.added.iter().chain(&diff.removed).chain(&diff.changed){self.details.remove(k);}
-                if self.snap.find(&self.select).is_none() || diff.removed.contains(&self.select){self.select.clear()}
-                if self.panel && self.select.is_empty(){
-                    let k=self.snap.ports().into_iter().filter(|p|p.device.is_some()).max_by_key(|p|p.contains_disk()).map(|p|p.key.clone());
-                    if let Some(k)=k{self.select(&k)}
-                }
-                if !old {self.map.fit=true}
-                if let Some((t,stop))=&self.bench.active && !self.present(t){stop.store(true,Ordering::Relaxed)}
-                if self.bench.consent.as_ref().is_some_and(|c|!self.present(&c.target)){self.bench.consent=None;self.bench.error=Some(Failure::Changed)}
+                let _ = self.req.send(Request::Refresh);
             }
-            Event::Details(g,k,d)=>if g==self.snap.generation{self.details.insert(k,d);},
-            Event::Progress(p)=>{if let Some(s)=p.sample.clone(){self.bench.samples.push(s)}self.bench.progress=Some(p);}
-            Event::Finished(result)=>{
-                self.bench.active=None;
-                match result{
-                    Ok(report)=>{
-                        if let Some(db)=&self.store && let Err(e)=db.add(&report){self.message=Some(e.to_string())}
-                        self.history.insert(0,report.clone());self.bench.result=Some(report);
+            Msg::Ejected(name) => self.say(match l.0 {
+                true => format!("{name}: możesz odłączyć."),
+                false => format!("{name} can be unplugged."),
+            }),
+            Msg::Busy {
+                instance,
+                name,
+                drives,
+                programs,
+            } => {
+                let mut text = if programs.is_empty() {
+                    match l.0 {
+                        true => format!("{name} jest w użyciu. Zamknij pliki z tego nośnika."),
+                        false => format!("{name} is in use. Close files opened from it."),
                     }
-                    Err(e)=>{if let Some(db)=&self.store{db.log(&format!("{e:?}"))}self.bench.error=Some(e);}
+                } else {
+                    let what = l.t("cannot be ejected. Close:", "nie da się wysunąć. Zamknij:");
+                    format!(
+                        "{name}: {what} {}",
+                        programs[..programs.len().min(4)].join(", ")
+                    )
+                };
+                if programs.len() > 4 {
+                    text += &format!(" +{}", programs.len() - 4)
                 }
-                let _=self.req.send(Request::Refresh);
-                if self.quit{ctx.send_viewport_cmd(Cmd::Close)}
+                let again = l.t("Try again", "Spróbuj ponownie").into();
+                self.say(text);
+                if let Some(n) = &mut self.notice {
+                    n.action = Some((
+                        again,
+                        Deed::Eject {
+                            instance,
+                            name,
+                            drives,
+                        },
+                    ))
+                }
             }
-            Event::Error(e)=>{if let Some(db)=&self.store{db.log(&e)}self.message=Some(format!("{} · {e}",l.t("The operation failed","Operacja nie powiodła się")));}
-            Event::Ejected=>self.message=Some(l.t("Windows or the desktop accepted the eject request. Wait for removal to finish.","System przyjął żądanie wysunięcia. Poczekaj na zakończenie.").into()),
+            Msg::Error(e) => self.trouble(e),
+            Msg::Do(a) => self.act(a),
+        }
+    }
+    fn act(&mut self, a: Action) {
+        match a {
+            Action::Toggle => {
+                // The click that opens the panel again also took its focus away.
+                let just = self
+                    .closed
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+                if self.surface == Some(Surface::Panel) {
+                    self.want = None
+                } else if !just {
+                    self.want = Some(Surface::Panel)
+                }
+            }
+            Action::Map => {
+                self.page = Page::Map;
+                self.want = Some(Surface::Window)
+            }
+            Action::Settings => {
+                self.page = Page::Settings;
+                self.want = Some(Surface::Window)
+            }
+            Action::Test => {
+                let key = self.recent.clone();
+                self.open_test(&key)
+            }
+            Action::Quit => self.leave(),
+            Action::KeyError => self.say(self.lang.t(
+                "Another program already uses this shortcut.",
+                "Tego skrótu używa już inny program.",
+            )),
+        }
+    }
+    fn leave(&mut self) {
+        self.quit = true;
+        self.want = None;
+        if let Some((_, stop)) = &self.bench.active {
+            stop.store(true, Ordering::Relaxed)
         }
     }
     fn present(&self, target: &TestTarget) -> bool {
@@ -302,146 +672,193 @@ impl App {
                 && v.same_medium(&target.volume)
         })
     }
-    fn open_test(&mut self, ctx: &Context, key: &str) {
-        if self.panel {
-            self.show(ctx, false)
-        }
+    fn open_test(&mut self, key: &str) {
         if self.bench.active.is_none() {
-            if let Some(v) = self
+            let volume = self
                 .snap
                 .find(key)
-                .and_then(|p| p.device.as_ref())
-                .and_then(|d| d.id.volumes.first())
-            {
-                self.bench.target = v.guid.clone()
+                .and_then(|p| p.device.as_ref()?.id.volumes.first().cloned());
+            if let Some(v) = volume {
+                self.bench.target = v.guid
             }
             self.bench.result = None;
             self.bench.error = None;
         }
+        self.bench.cables = false;
         self.page = Page::Bench;
+        self.want = Some(Surface::Window);
     }
-    fn show(&mut self, ctx: &Context, panel: bool) {
-        self.panel = panel;
-        self.hidden = false;
-        self.shown = Instant::now();
-        self.focused = false;
-        platform::style(panel);
-        ctx.send_viewport_cmd(Cmd::Maximized(false));
-        ctx.send_viewport_cmd(Cmd::MinInnerSize(if panel {
-            vec2(660., 500.)
-        } else {
-            vec2(910., 600.)
-        }));
-        ctx.send_viewport_cmd(Cmd::Resizable(!panel));
-        ctx.send_viewport_cmd(Cmd::WindowLevel(if panel {
-            egui::WindowLevel::AlwaysOnTop
-        } else {
-            egui::WindowLevel::Normal
-        }));
-        let screen = ctx
-            .input(|i| i.viewport().monitor_size)
-            .unwrap_or(vec2(1440., 900.));
-        let size = if panel {
-            vec2(760., 600.)
-        } else {
-            vec2(1320., 810.).min(screen - vec2(48., 88.))
-        };
-        ctx.send_viewport_cmd(Cmd::InnerSize(size));
-        ctx.send_viewport_cmd(Cmd::OuterPosition(if panel {
-            platform::anchor(ctx.pixels_per_point())
-        } else {
-            ((screen - size) * 0.5).to_pos2()
-        }));
-        ctx.send_viewport_cmd(Cmd::Visible(true));
-        ctx.send_viewport_cmd(Cmd::Minimized(false));
-        ctx.send_viewport_cmd(Cmd::Focus);
-        ctx.request_repaint();
+    fn can_eject(&self, d: &usb_core::Device) -> bool {
+        (!self.replay || self.demo)
+            && self.bench.active.is_none()
+            && !d.id.instance.is_empty()
+            && !d.id.volumes.is_empty()
+            && !d.id.volumes.iter().any(|v| v.system)
     }
-    fn hide(&mut self, ctx: &Context) {
-        self.hidden = true;
-        ctx.send_viewport_cmd(Cmd::Visible(false))
-    }
-    fn quit(&mut self, ctx: &Context) {
-        self.quit = true;
-        if let Some((_, stop)) = &self.bench.active {
-            stop.store(true, Ordering::Relaxed)
-        } else {
-            ctx.send_viewport_cmd(Cmd::Close)
+    fn eject(&mut self, d: &usb_core::Device) {
+        if !self.can_eject(d) {
+            return;
         }
+        let instance = d.id.instance.clone();
+        let name = d.id.name.clone();
+        let drives = d.id.volumes.iter().map(|v| v.drive.clone()).collect();
+        if self.demo {
+            let programs = vec!["Word".into(), self.lang.t("Photos", "Zdjęcia").into()];
+            self.receive(Msg::Busy {
+                instance,
+                name,
+                drives,
+                programs,
+            });
+        } else {
+            let _ = self.req.send(Request::Eject {
+                instance,
+                name,
+                drives,
+            });
+        }
+    }
+    fn deed(&mut self, deed: Deed) {
+        match deed {
+            Deed::Reveal(path) => platform::reveal(&path),
+            Deed::Eject { .. } if self.demo => {
+                self.notice = None;
+            }
+            Deed::Eject {
+                instance,
+                name,
+                drives,
+            } => {
+                self.notice = None;
+                let _ = self.req.send(Request::Eject {
+                    instance,
+                    name,
+                    drives,
+                });
+            }
+        }
+    }
+    /// Persist settings the UI changed in this frame.
+    fn commit(&mut self) {
+        if self.saved == self.settings {
+            return;
+        }
+        let old = std::mem::replace(&mut self.saved, self.settings.clone());
+        if old.autostart != self.settings.autostart
+            && !self.replay
+            && !platform::autostart(self.settings.autostart)
+        {
+            self.settings.autostart = old.autostart;
+            self.saved.autostart = old.autostart;
+            self.say(self.lang.t(
+                "Could not change the startup setting.",
+                "Nie udało się zmienić autostartu.",
+            ));
+        }
+        self.lang = Lang(self.settings.polish);
+        if self.tray && (old.polish != self.settings.polish || old.hotkey != self.settings.hotkey) {
+            platform::configure(&self.settings)
+        }
+        if let Some(db) = &self.store
+            && let Err(e) = db.save(&self.settings)
+        {
+            self.trouble(e)
+        }
+    }
+    /// Block until a window is wanted. None means the app is done.
+    fn next(&mut self, gpu: &mut Option<platform::Gpu>) -> Option<Surface> {
+        loop {
+            if self.quit && self.bench.active.is_none() {
+                return None;
+            }
+            if let Some(s) = self.want.filter(|_| !self.quit) {
+                return Some(s);
+            }
+            if !self.tray && !self.quit {
+                return None;
+            }
+            // Keep the GPU device for a moment so that reopening is instant.
+            let msg = match gpu {
+                Some(_) => self.inbox.recv_timeout(Duration::from_secs(30)),
+                None => self
+                    .inbox
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match msg {
+                Ok(m) => self.receive(m),
+                Err(RecvTimeoutError::Timeout) => {
+                    *gpu = None;
+                    platform::trim();
+                }
+                Err(RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+    fn attach(&mut self, cc: &eframe::CreationContext<'_>, surface: Surface) {
+        theme::fonts(&cc.egui_ctx);
+        self.engine = cc.wgpu_render_state.as_ref().map(Engine::new);
+        self.behind = self
+            .engine
+            .as_ref()
+            .zip(self.place.as_ref().and_then(|p| p.behind.as_ref()))
+            .map(|(e, image)| e.upload(image));
+        self.effects = platform::effects();
+        self.surface = Some(surface);
+        self.opened = Instant::now();
+        self.focused = false;
+        self.frame_ms = 0.;
+        if surface == Surface::Panel {
+            self.pick()
+        }
+        if surface != Surface::Toast {
+            cc.egui_ctx.send_viewport_cmd(Cmd::Focus)
+        }
+        if let Ok(mut w) = self.mail.window.lock() {
+            *w = Some(cc.egui_ctx.clone())
+        }
+    }
+    fn detach(&mut self) {
+        if let Ok(mut w) = self.mail.window.lock() {
+            *w = None
+        }
+        self.engine = None;
+        self.behind = None;
+        self.place = None;
+        self.surface = None;
+        self.pinned = false;
+        self.closed = Some(Instant::now());
     }
     fn frame(&mut self, ctx: &Context) {
-        let prev = self.settings.clone();
-        if self.initial {
-            self.initial = false;
-            if self.hidden {
-                self.hide(ctx)
-            } else if self.panel {
-                self.show(ctx, true)
-            }
+        while let Ok(m) = self.inbox.try_recv() {
+            self.receive(m)
         }
-        while let Ok(a) = self.actions.try_recv() {
-            match a {
-                Action::Toggle if self.panel && !self.hidden => self.hide(ctx),
-                Action::Toggle | Action::Panel => self.show(ctx, true),
-                Action::Map | Action::Settings => {
-                    self.show(ctx, false);
-                    self.page = if matches!(a, Action::Map) {
-                        Page::Map
-                    } else {
-                        Page::Settings
-                    };
-                }
-                Action::Test => {
-                    self.show(ctx, false);
-                    self.open_test(ctx, &self.recent.clone());
-                }
-                Action::Quit => self.quit(ctx),
-                Action::KeyError => {
-                    self.message = Some(
-                        self.lang
-                            .t("Shortcut is already in use.", "Skrót jest już zajęty.")
-                            .into(),
-                    )
-                }
-            }
-        }
-        while let Ok(e) = self.events.try_recv() {
-            self.notify(ctx, e)
-        }
-        if ctx.input(|i| i.viewport().close_requested())
-            && (!self.quit || self.bench.active.is_some())
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && self.want == self.surface {
+            // Alt+F4 or the title bar button of the system.
             if self.tray {
-                ctx.send_viewport_cmd(Cmd::CancelClose);
-                self.hide(ctx)
-            } else if self.bench.active.is_some() {
-                ctx.send_viewport_cmd(Cmd::CancelClose);
-                self.quit(ctx)
+                self.want = None
+            } else {
+                self.leave()
             }
         }
-        if self.hidden {
+        if self.want != self.surface {
+            if self.quit && self.bench.active.is_some() {
+                ctx.send_viewport_cmd(Cmd::CancelClose);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            } else {
+                ctx.send_viewport_cmd(Cmd::Close);
+            }
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.bench.consent.is_some() {
-                self.bench.consent = None
-            } else if self.panel {
-                self.hide(ctx)
-            } else {
-                self.select.clear();
-                self.search.clear();
-                self.map.lens = false;
-            }
+            self.escape()
         }
-        if self.panel {
+        if self.surface == Some(Surface::Panel) {
             let focus = ctx.input(|i| i.focused);
-            if self.focused
-                && !focus
-                && !self.pinned
-                && self.shown.elapsed() > Duration::from_millis(220)
-            {
-                self.hide(ctx);
-                return;
+            let settled = self.opened.elapsed() > Duration::from_millis(250);
+            if self.focused && !focus && !self.pinned && settled {
+                self.want = None;
+                ctx.request_repaint();
             }
             self.focused |= focus;
         }
@@ -450,131 +867,156 @@ impl App {
             Theme::Dark => egui::ThemePreference::Dark,
             Theme::Light => egui::ThemePreference::Light,
         });
-        self.pal = Palette::new(ctx.style().visuals.dark_mode);
+        let pal = Palette::new(ctx.style().visuals.dark_mode);
+        if pal.paper != self.pal.paper || ctx.cumulative_frame_nr() == 0 {
+            theme::apply(ctx, pal)
+        }
+        self.pal = pal;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                if self.panel {
-                    self.flyout(ui)
-                } else {
-                    self.window(ui)
-                }
+            .show(ctx, |ui| match self.surface {
+                Some(Surface::Panel) => self.panel(ui),
+                Some(Surface::Toast) => self.toast_view(ui),
+                _ => self.window(ui),
             });
-        self.dialogs(ctx);
-        if prev != self.settings {
-            if prev.autostart != self.settings.autostart
-                && !platform::autostart(self.settings.autostart)
-            {
-                self.settings.autostart = prev.autostart;
-                self.message = Some(
-                    self.lang
-                        .t(
-                            "Could not change startup settings.",
-                            "Nie można zmienić autostartu.",
-                        )
-                        .into(),
-                );
-            }
-            self.lang = Lang(self.settings.polish);
-            if self.tray
-                && (prev.polish != self.settings.polish || prev.hotkey != self.settings.hotkey)
-            {
-                platform::configure(&self.settings)
-            }
-            if let Some(db) = &self.store
-                && let Err(e) = db.save(&self.settings)
-            {
-                self.message = Some(e.to_string())
-            }
-            ctx.request_repaint();
+        self.commit();
+    }
+    fn escape(&mut self) {
+        if self.bench.consent.is_some() {
+            self.bench.consent = None
+        } else if self.surface != Some(Surface::Window) {
+            self.want = None
+        } else if self.map.lens || self.map.filters {
+            self.map.lens = false;
+            self.map.filters = false
+        } else if self.search.is_empty() {
+            self.select.clear()
+        } else {
+            self.search.clear()
         }
     }
 }
-impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.frame(ctx);
-        if self.replay && arg("--smoke-ui") {
-            if ctx.cumulative_frame_nr() >= 3 {
-                self.quit(ctx)
-            } else {
-                ctx.request_repaint()
+struct View(Rc<RefCell<App>>);
+impl eframe::App for View {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        let mut app = self.0.borrow_mut();
+        if let Some(s) = frame.info().cpu_usage {
+            // Creating the first pipelines says nothing about later frames.
+            if ctx.cumulative_frame_nr() > 5 {
+                app.frame_ms = app.frame_ms * 0.95 + s * 1000. * 0.05
             }
+        }
+        app.frame(ctx);
+        if arg("--smoke-ui") {
+            if ctx.cumulative_frame_nr() >= 3 {
+                app.leave()
+            }
+            ctx.request_repaint()
         }
     }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        [0.; 4]
+        self.0.borrow().pal.paper.to_normalized_gamma_f32()
     }
 }
+/// The tray icon with a coloured badge, drawn from distances.
 fn icon(level: u8) -> egui::IconData {
+    const N: i32 = 32;
     let mut rgba = Vec::new();
-    for y in 0i32..32 {
-        for x in 0i32..32 {
-            let dist = |a: i32, b: i32| (x - a).pow(2) + (y - b).pow(2);
-            let mut pixel = if dist(16, 16) < 238 {
-                [36, 77, 245, 255]
-            } else {
-                [0; 4]
-            };
-            if [(7, 16), (22, 8), (22, 16), (22, 24)]
-                .iter()
-                .any(|&(a, b)| dist(a, b) < 10)
-                || (8..=21).contains(&x)
-                    && ((16 - y).abs() <= 1 || (x >= 12 && ((16 - y).abs() - (x - 12)).abs() <= 1))
-            {
-                pixel = [255; 4]
-            }
-            if dist(26, 26) < 27 {
-                pixel = match level {
-                    1 => [255, 139, 23, 255],
-                    2 => [243, 60, 54, 255],
-                    _ => [35, 211, 113, 255],
+    let line = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = ((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy);
+        let t = t.clamp(0., 1.);
+        (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+    };
+    for y in 0..N {
+        for x in 0..N {
+            let p = (x as f32 + 0.5, y as f32 + 0.5);
+            let q = |c: f32| ((c - 16.).abs() - 8.).max(0.);
+            let plate = (q(p.0).hypot(q(p.1)) - 8. + 0.5).clamp(0., 1.);
+            let mut color = [30., 63., 216.];
+            let mut alpha = 1. - plate;
+            let mut paint = |d: f32, c: [f32; 3]| {
+                let t = (0.5 - d).clamp(0., 1.);
+                for (a, b) in color.iter_mut().zip(c) {
+                    *a += (b - *a) * t
                 }
+                alpha = alpha.max(t);
+            };
+            let white = [255.; 3];
+            for (a, b) in [
+                ((9., 16.), (22., 16.)),
+                ((13., 16.), (17., 9.)),
+                ((17., 9.), (22., 9.)),
+                ((13., 16.), (17., 23.)),
+                ((17., 23.), (22., 23.)),
+            ] {
+                paint(line(p, a, b) - 1.1, white);
             }
-            rgba.extend(pixel);
+            for c in [(8., 16.), (23.5, 9.), (23.5, 16.), (23.5, 23.)] {
+                paint((p.0 - c.0).hypot(p.1 - c.1) - 2.8, white);
+            }
+            if level > 0 {
+                let d = (p.0 - 25.5).hypot(p.1 - 6.5);
+                paint(d - 6.4, white);
+                let c = if level == 1 {
+                    [234., 88., 12.]
+                } else {
+                    [220., 38., 38.]
+                };
+                paint(d - 4.9, c);
+            }
+            rgba.extend(color.map(|v| v as u8));
+            rgba.push((alpha * 255.) as u8);
         }
     }
     egui::IconData {
         rgba,
-        width: 32,
-        height: 32,
+        width: N as u32,
+        height: N as u32,
     }
 }
 fn arg(flag: &str) -> bool {
     std::env::args_os().any(|v| v == flag)
 }
+fn value(flag: &str) -> Option<std::ffi::OsString> {
+    std::env::args_os().skip_while(|a| a != flag).nth(1)
+}
+fn self_test() -> Result<(), Box<dyn std::error::Error>> {
+    let c = if arg("--demo") {
+        demo::capture(false)
+    } else {
+        usb_core::capture()
+    };
+    let replay = serde_json::from_slice::<Capture>(&serde_json::to_vec(&c)?)?.decode(1);
+    if !c.warnings.is_empty() {
+        return Err(c.warnings.join(", ").into());
+    }
+    if arg("--demo") && (replay.volumes().len() != 2 || replay.advice(|_| None).len() != 1) {
+        return Err("demo data".into());
+    }
+    if replay.roots.len() != c.roots.len() + c.native.len() || icon(0).rgba.len() != 4096 {
+        return Err("decoder".into());
+    }
+    Ok(())
+}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if arg("--self-test") {
-        let c = if arg("--demo") {
-            demo::capture()
-        } else {
-            usb_core::capture()
-        };
-        let b = serde_json::to_vec(&c)?;
-        let replay = serde_json::from_slice::<Capture>(&b)?.decode(1);
-        if !c.warnings.is_empty() {
-            return Err(c.warnings.join(", ").into());
-        }
-        if arg("--demo") {
-            assert_eq!(replay.volumes().len(), 2);
-            assert!(
-                replay
-                    .ports()
-                    .iter()
-                    .any(|p| p.device.as_ref().is_some_and(|d| d.limited()))
-            );
-        }
-        assert_eq!(replay.roots.len(), c.roots.len() + c.native.len());
-        assert_eq!(icon(0).rgba.len(), 4096);
-        return Ok(());
+        return self_test();
     }
     if arg("--record") {
         let p = format!("usbscape-{}.json", storage::now());
         serde_json::to_writer_pretty(std::fs::File::create_new(p)?, &usb_core::capture())?;
         return Ok(());
     }
-    let replay = if arg("--demo") || arg("--smoke-ui") {
-        Some(demo::capture())
-    } else if let Some(path) = std::env::args_os().skip_while(|a| a != "--replay").nth(1) {
+    let demo = arg("--demo") || arg("--smoke-ui");
+    let polish = if arg("--en") {
+        false
+    } else {
+        arg("--pl") || platform::polish()
+    };
+    let replay = if demo {
+        Some(demo::capture(polish))
+    } else if let Some(path) = value("--replay") {
         Some(serde_json::from_reader(std::fs::File::open(path)?)?)
     } else {
         None
@@ -582,23 +1024,117 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if replay.is_none() && !platform::first() {
         return Ok(());
     }
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("USBscape")
-        .with_app_id("USBscape")
-        .with_icon(icon(0))
-        .with_transparent(cfg!(windows))
-        .with_decorations(!cfg!(windows))
-        .with_inner_size([1280., 800.])
-        .with_min_inner_size([910., 600.]);
-    let opts = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Wgpu,
-        ..Default::default()
+    // Samples and replays never touch the user's own data.
+    let store = match replay {
+        Some(_) => None,
+        None => storage::location()
+            .ok()
+            .and_then(|path| Store::open(path).ok())
+            .map(Arc::new),
     };
-    eframe::run_native(
-        "USBscape",
-        opts,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, replay)))),
-    )?;
-    Ok(())
+    let settings = store
+        .as_ref()
+        .and_then(|s| s.settings(polish).ok())
+        .unwrap_or(Settings {
+            polish,
+            ..Default::default()
+        });
+    let (mail, inbox) = Mail::new();
+    let req = worker::spawn(mail.clone(), replay.clone());
+    let mut app = App::new(settings, store, req, mail, inbox);
+    app.replay = replay.is_some();
+    app.demo = demo;
+    if app.replay {
+        app.notice = None
+    }
+    app.tray = (!app.replay || arg("--tray")) && platform::start(&app.mail, &app.settings);
+    if arg("--background") && app.tray {
+        app.want = None
+    }
+    if arg("--panel") {
+        app.want = Some(Surface::Panel)
+    }
+    if demo {
+        if let Ok(m) = app.inbox.recv() {
+            app.receive(m)
+        }
+        demo::furnish(&mut app);
+        if let Some(k) = app.snap.volumes().last().map(|v| v.0.key.clone()) {
+            app.select(&k)
+        }
+        match value("--effects").as_ref().and_then(|v| v.to_str()) {
+            Some("glass") => app.settings.quality = Quality::Glass,
+            Some("matte") => app.settings.quality = Quality::Matte,
+            Some("flat") => app.settings.quality = Quality::Flat,
+            _ => {}
+        }
+        if arg("--dark") {
+            app.settings.theme = Theme::Dark
+        }
+        if arg("--toast") {
+            let tip = app.advice.first().and_then(|a| app.tip(a));
+            app.toast = tip.map(|t| Toast {
+                port: app.advice[0].subject().into(),
+                title: t.title,
+                body: t.body,
+                test: false,
+            });
+            app.want = Some(Surface::Toast)
+        }
+        app.saved = app.settings.clone();
+    }
+    run(Rc::new(RefCell::new(app)))
+}
+fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut gpu = None;
+    loop {
+        let Some(surface) = app.borrow_mut().next(&mut gpu) else {
+            return Ok(());
+        };
+        let place = (surface != Surface::Window).then(|| platform::place(surface));
+        let mut view = egui::ViewportBuilder::default()
+            .with_title("USBscape")
+            .with_app_id("USBscape")
+            .with_icon(icon(0));
+        view = if let Some(p) = &place {
+            view.with_inner_size(p.size)
+                .with_resizable(false)
+                .with_decorations(false)
+                .with_taskbar(false)
+                .with_always_on_top()
+                .with_active(surface == Surface::Panel)
+        } else {
+            let size = app.borrow().window_size.unwrap_or(vec2(1360., 850.));
+            view.with_inner_size(size)
+                .with_min_inner_size([960., 620.])
+                .with_clamp_size_to_monitor_size(true)
+                .with_decorations(!cfg!(windows))
+        };
+        let options = eframe::NativeOptions {
+            viewport: view,
+            renderer: eframe::Renderer::Wgpu,
+            centered: place.is_none(),
+            wgpu_options: platform::gpu(&mut gpu),
+            ..Default::default()
+        };
+        app.borrow_mut().place = place;
+        let shared = app.clone();
+        eframe::run_native(
+            "USBscape",
+            options,
+            Box::new(move |cc| {
+                let mut app = shared.borrow_mut();
+                platform::style(cc, surface);
+                app.attach(cc, surface);
+                drop(app);
+                Ok(Box::new(View(shared)))
+            }),
+        )?;
+        let mut app = app.borrow_mut();
+        // The window can also be destroyed by the system.
+        if app.want == app.surface {
+            app.want = None
+        }
+        app.detach();
+    }
 }

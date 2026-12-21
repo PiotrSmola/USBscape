@@ -1,0 +1,469 @@
+//! Liquid Glass. The real UI under a pane is rendered to a texture, blurred and
+//! bent by the shader. Nothing is faked with gradients, so whatever moves under
+//! the glass is visible through it.
+use egui::*;
+use egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
+use wgpu::util::DeviceExt;
+
+const SHAPES: usize = 6;
+/// Blur works on a quarter of the resolution.
+const SCALE: u32 = 4;
+const PASSES: [f32; 5] = [1., 0.5, 1.5, 2.5, 3.5];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// Refraction, dispersion and blur.
+    Glass,
+    /// Blur only, for weak GPUs and battery power.
+    Matte,
+    /// Solid panels, for software rendering and disabled transparency.
+    Flat,
+}
+/// One rounded shape. Shapes in the same draw flow into each other.
+#[derive(Clone, Copy)]
+pub struct Blob {
+    pub rect: Rect,
+    pub radius: f32,
+    pub zoom: f32,
+    pub tint: f32,
+    pub blur: f32,
+}
+impl Blob {
+    pub fn pane(rect: Rect, radius: f32) -> Self {
+        let radius = radius.min(rect.width().min(rect.height()) * 0.5);
+        Self {
+            rect,
+            radius,
+            zoom: 1.,
+            tint: 0.76,
+            blur: 1.,
+        }
+    }
+    pub fn lens(center: Pos2, radius: f32) -> Self {
+        Self {
+            rect: Rect::from_center_size(center, Vec2::splat(radius * 2.)),
+            radius,
+            zoom: 2.,
+            tint: 0.,
+            blur: 0.,
+        }
+    }
+    pub fn tint(self, tint: f32) -> Self {
+        Self { tint, ..self }
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub bezel: f32,
+    pub join: f32,
+    pub shadow: f32,
+    pub tint: Color32,
+    pub rim: f32,
+    /// Which scene to sample: 0 is below all glass, 1 includes it.
+    pub level: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Params {
+    screen: [f32; 4],
+    look: [f32; 4],
+    tint: [f32; 4],
+    rects: [[f32; 4]; SHAPES],
+    opts: [[f32; 4]; SHAPES],
+}
+struct Scene {
+    size: [u32; 2],
+    full: wgpu::TextureView,
+    small: [wgpu::TextureView; 2],
+    binds: Vec<wgpu::BindGroup>,
+}
+pub struct Engine {
+    state: RenderState,
+    draw: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    scenes: [Option<Scene>; 2],
+}
+struct Draw {
+    pipeline: wgpu::RenderPipeline,
+    params: wgpu::BindGroup,
+}
+impl CallbackTrait for Draw {
+    fn paint(
+        &self,
+        _: PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        _: &CallbackResources,
+    ) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.params, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+fn pipeline(state: &RenderState, name: &str, source: &str, blend: bool) -> wgpu::RenderPipeline {
+    let device = &state.device;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(name),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(name),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: state.target_format,
+                blend: blend.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview: None,
+        cache: None,
+    })
+}
+/// Render egui primitives into a texture. Also used for exported result cards.
+pub fn paint_to(
+    state: &RenderState,
+    ctx: &Context,
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    size: [u32; 2],
+    shapes: Vec<epaint::ClippedShape>,
+    clear: Color32,
+) {
+    let scale = ctx.pixels_per_point();
+    let mut renderer = state.renderer.write();
+    // Glyphs first used in this frame are not on the GPU yet. Egui keeps track of
+    // the atlas size, so it must get the same change as well.
+    if let Some(delta) = ctx.fonts(|f| f.font_image_delta()) {
+        let id = TextureId::default();
+        renderer.update_texture(&state.device, &state.queue, id, &delta);
+        ctx.tex_manager().write().set(id, delta);
+    }
+    let jobs = ctx.tessellate(shapes, scale);
+    let desc = ScreenDescriptor {
+        size_in_pixels: size,
+        pixels_per_point: scale,
+    };
+    let extra = renderer.update_buffers(&state.device, &state.queue, encoder, &jobs, &desc);
+    debug_assert!(extra.is_empty());
+    let [r, g, b, a] = clear.to_array().map(|v| f64::from(v) / 255.);
+    let mut pass = target(encoder, view, wgpu::Color { r, g, b, a }).forget_lifetime();
+    renderer.render(&mut pass, &jobs, &desc);
+}
+fn target<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    clear: wgpu::Color,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(clear),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    })
+}
+impl Engine {
+    pub fn new(state: &RenderState) -> Self {
+        let sampler = state.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            draw: pipeline(state, "glass", include_str!("glass.wgsl"), true),
+            blur: pipeline(state, "blur", include_str!("blur.wgsl"), false),
+            state: state.clone(),
+            sampler,
+            scenes: [None, None],
+        }
+    }
+    pub fn state(&self) -> &RenderState {
+        &self.state
+    }
+    /// Make a picture usable in shapes of this very frame.
+    pub fn upload(&self, image: &ColorImage) -> TextureId {
+        let size = wgpu::Extent3d {
+            width: image.width() as u32,
+            height: image.height() as u32,
+            depth_or_array_layers: 1,
+        };
+        let device = &self.state.device;
+        let texture = device.create_texture_with_data(
+            &self.state.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("backdrop"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            Default::default(),
+            bytemuck::cast_slice(&image.pixels),
+        );
+        let view = texture.create_view(&Default::default());
+        let filter = wgpu::FilterMode::Linear;
+        self.state
+            .renderer
+            .write()
+            .register_native_texture(device, &view, filter)
+    }
+    /// A software adapter spends CPU time on every pixel.
+    pub fn software(&self) -> bool {
+        self.state.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    }
+    fn bind(
+        &self,
+        pipe: &wgpu::RenderPipeline,
+        uniform: &[u8],
+        views: &[&wgpu::TextureView],
+    ) -> wgpu::BindGroup {
+        let device = &self.state.device;
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: uniform,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }];
+        for (i, v) in views.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: i as u32 + 1,
+                resource: wgpu::BindingResource::TextureView(v),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: views.len() as u32 + 1,
+            resource: wgpu::BindingResource::Sampler(&self.sampler),
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &entries,
+        })
+    }
+    fn scene(&self, size: [u32; 2]) -> Scene {
+        let texture = |[width, height]: [u32; 2]| {
+            self.state
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("glass scene"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.state.target_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let small = size.map(|v| v.div_ceil(SCALE));
+        let full = texture(size);
+        let small_views = [texture(small), texture(small)];
+        let binds = PASSES
+            .iter()
+            .enumerate()
+            .map(|(i, offset)| {
+                let (from, of) = if i == 0 {
+                    (&full, size)
+                } else {
+                    (&small_views[(i + 1) % 2], small)
+                };
+                let step = [1. / of[0] as f32, 1. / of[1] as f32, *offset, 0.];
+                self.bind(&self.blur, bytemuck::cast_slice(&step), &[from])
+            })
+            .collect();
+        Scene {
+            size,
+            full,
+            small: small_views,
+            binds,
+        }
+    }
+    /// Snapshot what has been painted so far in this frame. Only shapes that can
+    /// show up in `regions` are drawn again.
+    pub fn capture(
+        &mut self,
+        ctx: &Context,
+        layers: &[LayerId],
+        level: usize,
+        regions: &[Rect],
+        clear: Color32,
+    ) {
+        let scale = ctx.pixels_per_point();
+        let limit = self.state.device.limits().max_texture_dimension_2d;
+        let size = ctx.screen_rect().size() * scale;
+        let size = [size.x, size.y].map(|v| (v.round() as u32).clamp(1, limit));
+        if self.scenes[level].as_ref().is_none_or(|s| s.size != size) {
+            self.scenes[level] = Some(self.scene(size));
+        }
+        let Some(scene) = &self.scenes[level] else {
+            return;
+        };
+        let near: Vec<_> = regions.iter().map(|r| r.expand(64.)).collect();
+        let shapes = ctx.graphics(|g| {
+            layers
+                .iter()
+                .filter_map(|id| g.get(*id))
+                .flat_map(|l| l.all_entries())
+                .filter(|s| {
+                    let r = s.shape.visual_bounding_rect().intersect(s.clip_rect);
+                    r.is_positive() && near.iter().any(|n| n.intersects(r))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let mut encoder = self
+            .state
+            .device
+            .create_command_encoder(&Default::default());
+        paint_to(
+            &self.state,
+            ctx,
+            &mut encoder,
+            &scene.full,
+            size,
+            shapes,
+            clear,
+        );
+        let hull = near
+            .iter()
+            .fold(Rect::NOTHING, |a, b| a.union(*b))
+            .intersect(ctx.screen_rect());
+        let small = size.map(|v| v.div_ceil(SCALE));
+        let px = |v: f32, max: u32| ((v * scale / SCALE as f32).max(0.) as u32).min(max);
+        let (x, y) = (px(hull.left(), small[0]), px(hull.top(), small[1]));
+        let (x2, y2) = (
+            px(hull.right() + 8., small[0]),
+            px(hull.bottom() + 8., small[1]),
+        );
+        if x2 > x && y2 > y {
+            for (i, bind) in scene.binds.iter().enumerate() {
+                let mut pass = target(&mut encoder, &scene.small[i % 2], wgpu::Color::BLACK);
+                pass.set_scissor_rect(x, y, x2 - x, y2 - y);
+                pass.set_pipeline(&self.blur);
+                pass.set_bind_group(0, bind, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        self.state.queue.submit([encoder.finish()]);
+    }
+    fn draw(&self, p: &Painter, blobs: &[Blob], look: &Look, finish: Finish) {
+        let Some(scene) = &self.scenes[look.level] else {
+            return;
+        };
+        let blobs = &blobs[..blobs.len().min(SHAPES)];
+        let mut data = Params {
+            screen: [
+                scene.size[0] as f32,
+                scene.size[1] as f32,
+                p.ctx().pixels_per_point(),
+                blobs.len() as f32,
+            ],
+            look: [
+                look.bezel,
+                look.join.max(0.01),
+                if finish == Finish::Glass { 1. } else { 0. },
+                look.shadow,
+            ],
+            tint: [0., 0., 0., look.rim],
+            rects: [[0.; 4]; SHAPES],
+            opts: [[0., 1., 0., 0.]; SHAPES],
+        };
+        for (out, v) in data.tint.iter_mut().zip(&look.tint.to_array()[..3]) {
+            *out = f32::from(*v) / 255.;
+        }
+        let mut hull = Rect::NOTHING;
+        for (i, b) in blobs.iter().enumerate() {
+            let (c, h) = (b.rect.center(), b.rect.size() * 0.5);
+            data.rects[i] = [c.x, c.y, h.x, h.y];
+            data.opts[i] = [b.radius, b.zoom, b.tint, b.blur];
+            hull = hull.union(b.rect);
+        }
+        let params = self.bind(
+            &self.draw,
+            bytemuck::bytes_of(&data),
+            &[&scene.full, &scene.small[(PASSES.len() - 1) % 2]],
+        );
+        let hull = hull.expand(if look.shadow > 0. { 76. } else { 14. });
+        p.with_clip_rect(hull.intersect(p.clip_rect()))
+            .add(Callback::new_paint_callback(
+                p.ctx().screen_rect(),
+                Draw {
+                    pipeline: self.draw.clone(),
+                    params,
+                },
+            ));
+    }
+}
+/// Draw joined shapes, or plain panels where glass is not available.
+pub fn pour(p: &Painter, engine: Option<&Engine>, finish: Finish, blobs: &[Blob], look: &Look) {
+    if let Some(engine) = engine.filter(|_| finish != Finish::Flat) {
+        engine.draw(p, blobs, look, finish);
+        return;
+    }
+    for b in blobs {
+        if b.zoom != 1. {
+            // Nothing can be magnified without a scene, so only mark the spot.
+            let line = Stroke::new(2.0_f32, Color32::from_gray(128));
+            p.circle_stroke(b.rect.center(), 9., line);
+            continue;
+        }
+        let radius = CornerRadius::from(b.radius);
+        if look.shadow > 0. {
+            let shadow = epaint::Shadow {
+                offset: [0, 5],
+                blur: 22,
+                spread: 0,
+                color: Color32::from_black_alpha((look.shadow * 130.) as u8),
+            };
+            p.add(shadow.as_shape(b.rect, radius));
+        }
+        let line = Stroke::new(1.0_f32, Color32::from_black_alpha(26));
+        p.rect(b.rect, radius, look.tint, line, StrokeKind::Inside);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        for source in [include_str!("glass.wgsl"), include_str!("blur.wgsl")] {
+            let m = naga::front::wgsl::parse_str(source).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&m)
+            .unwrap();
+        }
+    }
+}

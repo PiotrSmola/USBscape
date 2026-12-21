@@ -1,11 +1,14 @@
-//! Native tray window with its own message loop. It can wake a hidden winit window.
-use super::*;
+//! The tray icon lives in a native window with its own thread and message loop,
+//! so it works while no other window exists.
+use crate::{Action, Mail, Msg};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     mem::zeroed,
+    path::{Path, PathBuf},
+    process::Command,
     ptr::{null, null_mut},
     sync::{
-        OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed},
         mpsc,
     },
@@ -15,24 +18,26 @@ use windows_sys::{
         Foundation::*,
         Globalization::GetUserDefaultUILanguage,
         Graphics::{Dwm::*, Gdi::*},
-        System::{LibraryLoader::GetModuleHandleW, Power::*, Registry::*, Threading::CreateMutexW},
-        UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+        System::{
+            Com::CoTaskMemFree,
+            LibraryLoader::GetModuleHandleW,
+            Power::*,
+            Registry::*,
+            Threading::{CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize},
+        },
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
     core::w,
 };
 const CLICK: u32 = WM_APP + 10;
 const OPEN: u32 = WM_APP + 11;
 const KEY: u32 = WM_APP + 12;
-static DATA: OnceLock<(Sender<Action>, Context, u32)> = OnceLock::new();
+static DATA: OnceLock<(Mail, u32)> = OnceLock::new();
 static TRAY: AtomicIsize = AtomicIsize::new(0);
-static MAIN: AtomicIsize = AtomicIsize::new(0);
 static PL: AtomicBool = AtomicBool::new(false);
 static LEVEL: AtomicU8 = AtomicU8::new(0);
 fn tray() -> HWND {
     TRAY.load(Relaxed) as HWND
-}
-fn main_hwnd() -> HWND {
-    MAIN.load(Relaxed) as HWND
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -50,6 +55,8 @@ pub fn first() -> bool {
         if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let hwnd = FindWindowW(w!("USBscape.Tray.1"), null());
             if !hwnd.is_null() {
+                // Let the running copy come to the front.
+                AllowSetForegroundWindow(ASFW_ANY);
                 PostMessageW(hwnd, OPEN, 0, 0);
             }
             return false;
@@ -114,11 +121,93 @@ pub fn autostart(on: bool) -> bool {
     }
 }
 pub fn manager() {
-    let _ = std::process::Command::new("mmc.exe")
-        .arg("devmgmt.msc")
-        .spawn();
+    let _ = Command::new("mmc.exe").arg("devmgmt.msc").spawn();
 }
-pub fn anchor(scale: f32) -> egui::Pos2 {
+/// Screen rectangle of the panel or toast, and what part of it is visible.
+struct Spot {
+    window: RECT,
+    pane: RECT,
+    neck: Option<RECT>,
+    scale: f32,
+}
+static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
+static VIEW: AtomicIsize = AtomicIsize::new(0);
+
+fn grow(r: RECT, by: i32) -> RECT {
+    RECT {
+        left: r.left - by,
+        top: r.top - by,
+        right: r.right + by,
+        bottom: r.bottom + by,
+    }
+}
+fn both(a: RECT, b: RECT) -> RECT {
+    RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+fn cut(a: RECT, b: RECT) -> RECT {
+    RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    }
+}
+/// Next to the tray icon, inside the work area. `size` is in points.
+fn layout(icon: RECT, screen: RECT, work: RECT, scale: f32, size: [f32; 2], panel: bool) -> Spot {
+    let px = |v: f32| (v * scale).round() as i32;
+    let gap = px(12.);
+    let w = px(size[0]).min(work.right - work.left - 2 * gap);
+    let h = px(size[1]).min(work.bottom - work.top - 2 * gap);
+    let (cx, cy) = ((icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2);
+    let left = (cx - w * 3 / 4)
+        .min(work.right - gap - w)
+        .max(work.left + gap);
+    let top = (cy - h / 2).min(work.bottom - gap - h).max(work.top + gap);
+    let pane = RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    };
+    // With the icon in the overflow window or a side taskbar there is no neck.
+    let above = cy < work.top || cy >= work.bottom;
+    let inside = cx > left + px(50.) && cx < left + w - px(50.);
+    let neck = (panel && above && inside).then(|| {
+        let half = (icon.right - icon.left) / 2 + px(14.);
+        let column = RECT {
+            left: cx - half,
+            right: cx + half,
+            ..grow(icon, px(10.))
+        };
+        cut(
+            both(
+                column,
+                RECT {
+                    left: cx,
+                    top: cy,
+                    right: cx,
+                    bottom: pane.top.max(cy),
+                },
+            ),
+            screen,
+        )
+    });
+    let shadow = cut(grow(pane, px(24.)), work);
+    let window = neck.map_or(shadow, |n| both(shadow, n));
+    Spot {
+        window,
+        pane,
+        neck,
+        scale,
+    }
+}
+pub fn place(surface: crate::Surface) -> crate::Place {
+    let panel = surface == crate::Surface::Panel;
     unsafe {
         let id = NOTIFYICONIDENTIFIER {
             cbSize: size_of::<NOTIFYICONIDENTIFIER>() as _,
@@ -127,65 +216,270 @@ pub fn anchor(scale: f32) -> egui::Pos2 {
             ..zeroed()
         };
         let mut icon = zeroed::<RECT>();
-        if Shell_NotifyIconGetRect(&id, &mut icon) != 0 {
-            icon.right = GetSystemMetrics(SM_CXSCREEN);
-            icon.bottom = GetSystemMetrics(SM_CYSCREEN)
+        let mut found = !tray().is_null() && Shell_NotifyIconGetRect(&id, &mut icon) == 0;
+        found &= icon.right > icon.left;
+        if !found || !panel {
+            let (x, y) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            icon = RECT {
+                left: x - 1,
+                top: y - 1,
+                right: x,
+                bottom: y,
+            }
         }
-        let monitor = MonitorFromPoint(
-            POINT {
-                x: icon.right - 1,
-                y: icon.bottom - 1,
-            },
-            MONITOR_DEFAULTTONEAREST,
-        );
+        let at = POINT {
+            x: icon.left,
+            y: icon.top,
+        };
+        let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
         let mut m = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as _,
             ..zeroed()
         };
         GetMonitorInfoW(monitor, &mut m);
-        let r = m.rcWork;
-        let x = (icon.right as f32 / scale - 380.)
-            .min(r.right as f32 / scale - 772.)
-            .max(r.left as f32 / scale + 12.);
-        let y = if icon.bottom < (r.bottom + r.top) / 2 {
-            r.top as f32 / scale + 12.
-        } else {
-            r.bottom as f32 / scale - 612.
+        let (mut dpi, mut other) = (96, 96);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
+        let scale = dpi.max(96) as f32 / 96.;
+        let size = if panel { [720., 596.] } else { [392., 180.] };
+        let spot = layout(icon, m.rcMonitor, m.rcWork, scale, size, panel && found);
+        let w = spot.window;
+        let points = |r: RECT| {
+            let v = |v: i32, from: i32| (v - from) as f32 / scale;
+            egui::Rect::from_min_max(
+                egui::pos2(v(r.left, w.left), v(r.top, w.top)),
+                egui::pos2(v(r.right, w.left), v(r.bottom, w.top)),
+            )
         };
-        egui::pos2(x, y.max(r.top as f32 / scale))
+        let place = crate::Place {
+            size: points(w).size(),
+            pane: points(spot.pane),
+            icon: spot.neck.map(|_| points(icon)),
+            behind: screenshot(w),
+        };
+        if let Ok(mut s) = SPOT.lock() {
+            *s = Some(spot)
+        }
+        place
     }
 }
-pub fn style(panel: bool) {
-    let h = main_hwnd();
-    if h.is_null() {
-        return;
+/// The desktop where the window is about to open. It stays in memory and
+/// is dropped with the window.
+unsafe fn screenshot(r: RECT) -> Option<egui::ColorImage> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
     }
     unsafe {
-        let flags =
-            GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & !(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW);
-        let flags = flags
-            | if panel {
-                WS_EX_TOOLWINDOW
-            } else {
-                WS_EX_APPWINDOW
-            };
-        SetWindowLongPtrW(h, GWL_EXSTYLE, flags as _);
-        let backdrop = if panel { 3u32 } else { 1 };
-        DwmSetWindowAttribute(
-            h,
-            DWMWA_SYSTEMBACKDROP_TYPE as _,
-            (&backdrop as *const u32).cast(),
-            4,
-        );
-        DwmSetWindowAttribute(
-            h,
-            DWMWA_WINDOW_CORNER_PREFERENCE as _,
-            (&2u32 as *const u32).cast(),
-            4,
-        );
+        let screen = GetDC(null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, bitmap);
+        let mut ok = BitBlt(dc, 0, 0, w, h, screen, r.left, r.top, SRCCOPY) != 0;
+        SelectObject(dc, old);
+        let mut info = zeroed::<BITMAPINFO>();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as _,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..zeroed()
+        };
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        let bits = data.as_mut_ptr().cast();
+        ok &= GetDIBits(dc, bitmap, 0, h as _, bits, &mut info, DIB_RGB_COLORS) == h;
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        ReleaseDC(null_mut(), screen);
+        let pixels = data.as_chunks::<4>().0;
+        let pixels = pixels
+            .iter()
+            .map(|p| egui::Color32::from_rgb(p[2], p[1], p[0]))
+            .collect();
+        ok.then(|| egui::ColorImage::new([w as _, h as _], pixels))
     }
 }
-fn icon(op: u32, msg: Option<&str>) -> bool {
+/// Clip the window to the panel, its shadow and the drop over the icon, or to
+/// the panel alone while it is pinned.
+pub fn pin(on: bool) {
+    let hwnd = VIEW.load(Relaxed) as HWND;
+    let Ok(guard) = SPOT.lock() else { return };
+    let Some(s) = guard.as_ref().filter(|_| !hwnd.is_null()) else {
+        return;
+    };
+    let (x, y) = (s.window.left, s.window.top);
+    unsafe {
+        let p = s.pane;
+        let region = if on {
+            let d = (68. * s.scale) as i32;
+            CreateRoundRectRgn(
+                p.left - x,
+                p.top - y,
+                p.right - x + 1,
+                p.bottom - y + 1,
+                d,
+                d,
+            )
+        } else {
+            let m = (24. * s.scale) as i32;
+            let r = grow(p, m);
+            let all = CreateRectRgn(r.left - x, r.top - y, r.right - x, r.bottom - y);
+            if let Some(n) = s.neck {
+                let neck = CreateRectRgn(n.left - x, n.top - y, n.right - x, n.bottom - y);
+                CombineRgn(all, all, neck, RGN_OR);
+                DeleteObject(neck);
+            }
+            all
+        };
+        // The system owns the region from here on.
+        SetWindowRgn(hwnd, region, 1);
+    }
+}
+pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win.hwnd.get() as HWND;
+    VIEW.store(win.hwnd.get(), Relaxed);
+    unsafe {
+        let flyout = surface != crate::Surface::Window;
+        let corner = if flyout {
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as _,
+            (&raw const corner).cast(),
+            4,
+        );
+        if !flyout {
+            return;
+        }
+        let mut flags = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        flags = flags & !WS_EX_APPWINDOW | WS_EX_TOOLWINDOW;
+        if surface == crate::Surface::Toast {
+            flags |= WS_EX_NOACTIVATE
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, flags as _);
+        let window = SPOT.lock().ok().and_then(|s| s.as_ref().map(|s| s.window));
+        let Some(r) = window else { return };
+        // Moving to a screen with another scale makes winit resize the window,
+        // so the exact size is set again once it is there.
+        for _ in 0..2 {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+    pin(false);
+}
+pub fn accepts_toast() -> bool {
+    let mut state = 0;
+    // Quiet during games, presentations and full-screen video.
+    unsafe { SHQueryUserNotificationState(&mut state) != 0 || state == QUNS_ACCEPTS_NOTIFICATIONS }
+}
+pub fn trim() {
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+pub fn reveal(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn();
+}
+pub fn pictures() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    unsafe {
+        let mut p = null_mut();
+        let ok = SHGetKnownFolderPath(&FOLDERID_Pictures, 0, null_mut(), &mut p) == 0;
+        let path = (ok && !p.is_null()).then(|| {
+            let n = (0..).take_while(|i| *p.add(*i) != 0).count();
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, n)).into()
+        });
+        CoTaskMemFree(p.cast());
+        path
+    }
+}
+/// Kept for a while after the last window closes, so that the next one opens
+/// without waiting for the driver.
+pub struct Gpu {
+    setup: egui_wgpu::WgpuSetupExisting,
+    lost: Arc<AtomicBool>,
+}
+fn connect() -> Option<Gpu> {
+    use egui_wgpu::wgpu::*;
+    [
+        (Backends::DX12, false),
+        (Backends::VULKAN, false),
+        (Backends::DX12, true),
+    ]
+    .into_iter()
+    .find_map(|(backends, software)| {
+        let instance = Instance::new(&InstanceDescriptor {
+            backends,
+            ..Default::default()
+        });
+        pollster::block_on(async {
+            let adapter = instance
+                .request_adapter(&RequestAdapterOptions {
+                    power_preference: PowerPreference::LowPower,
+                    force_fallback_adapter: software,
+                    compatible_surface: None,
+                })
+                .await
+                .ok()?;
+            let (device, queue) = adapter
+                .request_device(&DeviceDescriptor {
+                    required_limits: Limits {
+                        max_texture_dimension_2d: 8192,
+                        ..Limits::downlevel_defaults()
+                    },
+                    memory_hints: MemoryHints::MemoryUsage,
+                    ..Default::default()
+                })
+                .await
+                .ok()?;
+            let lost = Arc::new(AtomicBool::new(false));
+            let flag = lost.clone();
+            device.set_device_lost_callback(move |_, _| flag.store(true, Relaxed));
+            let setup = egui_wgpu::WgpuSetupExisting {
+                instance,
+                adapter,
+                device,
+                queue,
+            };
+            Some(Gpu { setup, lost })
+        })
+    })
+}
+pub fn gpu(gpu: &mut Option<Gpu>) -> egui_wgpu::WgpuConfiguration {
+    if gpu.as_ref().is_some_and(|g| g.lost.load(Relaxed)) {
+        *gpu = None
+    }
+    if gpu.is_none() {
+        *gpu = connect()
+    }
+    let mut config = egui_wgpu::WgpuConfiguration::default();
+    if let Some(g) = gpu {
+        config.wgpu_setup = egui_wgpu::WgpuSetup::Existing(g.setup.clone())
+    }
+    config
+}
+fn icon(op: u32) -> bool {
     unsafe {
         let mut item = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as _,
@@ -196,12 +490,6 @@ fn icon(op: u32, msg: Option<&str>) -> bool {
             ..zeroed()
         };
         fill(&mut item.szTip, "USBscape");
-        if let Some(message) = msg {
-            item.uFlags |= NIF_INFO;
-            fill(&mut item.szInfoTitle, "USBscape");
-            fill(&mut item.szInfo, message);
-            item.dwInfoFlags = NIIF_INFO;
-        }
         let mut data = crate::icon(LEVEL.load(Relaxed)).rgba;
         for px in data.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
@@ -224,40 +512,31 @@ fn icon(op: u32, msg: Option<&str>) -> bool {
         ok
     }
 }
-pub fn status(level: u8, msg: Option<&str>) {
-    LEVEL.store(level, Relaxed);
-    if !tray().is_null() {
-        icon(NIM_MODIFY, msg);
+pub fn status(level: u8) {
+    if LEVEL.swap(level, Relaxed) != level && !tray().is_null() {
+        icon(NIM_MODIFY);
     }
 }
 fn action(a: Action) {
-    if let Some((tx, ctx, _)) = DATA.get() {
-        let _ = tx.send(a);
-        unsafe {
-            ShowWindowAsync(main_hwnd(), SW_SHOW);
-            SetForegroundWindow(main_hwnd());
-        }
-        ctx.request_repaint();
+    if let Some((mail, _)) = DATA.get() {
+        mail.send(Msg::Do(a));
     }
 }
 unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            OPEN => action(Action::Panel),
+            OPEN => action(Action::Map),
             WM_HOTKEY => action(Action::Toggle),
             KEY => {
                 UnregisterHotKey(hwnd, 1);
                 if wp != 0
                     && RegisterHotKey(hwnd, 1, MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, wp as u32) == 0
-                    && let Some((tx, ctx, _)) = DATA.get()
                 {
-                    let _ = tx.send(Action::KeyError);
-                    ctx.request_repaint();
+                    action(Action::KeyError)
                 }
             }
             CLICK => match lp as u32 & 0xffff {
                 NIN_SELECT | 0x401 => action(Action::Toggle),
-                NIN_BALLOONUSERCLICK => action(Action::Panel),
                 WM_CONTEXTMENU => {
                     let menu = CreatePopupMenu();
                     let labels = if PL.load(Relaxed) {
@@ -297,11 +576,11 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 _ => {}
             },
             WM_DESTROY => {
-                icon(NIM_DELETE, None);
+                icon(NIM_DELETE);
                 PostQuitMessage(0);
             }
-            _ if DATA.get().is_some_and(|d| msg == d.2) => {
-                icon(NIM_ADD, None);
+            _ if DATA.get().is_some_and(|d| msg == d.1) => {
+                icon(NIM_ADD);
             }
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
@@ -323,22 +602,11 @@ pub fn configure(settings: &storage::Settings) {
         }
     }
 }
-pub fn start(
-    cc: &eframe::CreationContext<'_>,
-    tx: Sender<Action>,
-    settings: &storage::Settings,
-) -> bool {
-    let Ok(handle) = cc.window_handle() else {
-        return false;
-    };
-    let RawWindowHandle::Win32(win) = handle.as_raw() else {
-        return false;
-    };
-    MAIN.store(win.hwnd.get(), Relaxed);
-    let ctx = cc.egui_ctx.clone();
+pub fn start(mail: &Mail, settings: &storage::Settings) -> bool {
+    let mail = mail.clone();
     let (ready, rx) = mpsc::channel();
     std::thread::spawn(move || unsafe {
-        let _ = DATA.set((tx, ctx, RegisterWindowMessageW(w!("TaskbarCreated"))));
+        let _ = DATA.set((mail, RegisterWindowMessageW(w!("TaskbarCreated"))));
         let class = WNDCLASSW {
             lpfnWndProc: Some(wnd),
             hInstance: GetModuleHandleW(null()),
@@ -361,7 +629,7 @@ pub fn start(
             null(),
         );
         TRAY.store(hwnd as _, Relaxed);
-        let ok = !hwnd.is_null() && icon(NIM_ADD, None);
+        let ok = !hwnd.is_null() && icon(NIM_ADD);
         let _ = ready.send(ok);
         if !ok {
             return;
@@ -375,4 +643,50 @@ pub fn start(
     let ok = rx.recv().unwrap_or(false);
     configure(settings);
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+    #[test]
+    fn panel_stays_on_screen_and_grows_from_the_icon() {
+        let screen = r(0, 0, 1920, 1080);
+        // Taskbar at the bottom, icon near the clock.
+        let icon = r(1700, 1036, 1724, 1076);
+        let s = layout(icon, screen, r(0, 0, 1920, 1032), 1., [720., 596.], true);
+        assert_eq!((s.pane.right, s.pane.bottom), (1880, 1020));
+        let n = s.neck.unwrap();
+        assert!(n.left < 1700 && n.right > 1724 && n.bottom == 1080);
+        assert!(s.window.bottom == 1080 && s.window.right <= 1920);
+        // Icon in the overflow window, above the taskbar.
+        let s = layout(
+            r(1700, 900, 1724, 940),
+            screen,
+            r(0, 0, 1920, 1032),
+            1.,
+            [720., 596.],
+            true,
+        );
+        assert!(s.neck.is_none());
+        // A small screen at 150%.
+        let small = r(0, 0, 1366, 768);
+        let work = r(0, 0, 1366, 708);
+        let s = layout(
+            r(1200, 710, 1236, 766),
+            small,
+            work,
+            1.5,
+            [720., 596.],
+            true,
+        );
+        assert!(s.pane.top >= 0 && s.pane.bottom <= 708 && s.pane.left >= 0);
+    }
 }

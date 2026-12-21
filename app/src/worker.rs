@@ -1,22 +1,59 @@
+//! Threads that talk to the system. The UI only sees messages.
 use super::*;
-use std::thread;
+use std::{sync::Mutex, thread};
+
 pub enum Request {
     Refresh,
     Details(u64, Box<usb_core::Port>),
-    Eject(String),
+    Eject {
+        instance: String,
+        name: String,
+        drives: Vec<String>,
+    },
 }
-pub enum Event {
+pub enum Msg {
     Scan(Arc<Capture>, Arc<Snapshot>),
     Details(u64, String, Details),
     Progress(Progress),
     Finished(Result<Record, Failure>),
-    Ejected,
+    Ejected(String),
+    Busy {
+        instance: String,
+        name: String,
+        drives: Vec<String>,
+        programs: Vec<String>,
+    },
     Error(String),
+    #[cfg_attr(unix, allow(dead_code))]
+    Do(Action),
 }
-pub fn spawn(ctx: Context, events: Sender<Event>, replay: Option<Capture>) -> Sender<Request> {
+/// Sends messages and wakes whichever window is open. With no window the main
+/// thread waits on the channel itself.
+#[derive(Clone)]
+pub struct Mail {
+    pub tx: Sender<Msg>,
+    pub window: Arc<Mutex<Option<Context>>>,
+}
+impl Mail {
+    pub fn new() -> (Self, Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel();
+        let window = Arc::default();
+        (Self { tx, window }, rx)
+    }
+    pub fn send(&self, m: Msg) -> bool {
+        let ok = self.tx.send(m).is_ok();
+        if let Ok(guard) = self.window.lock()
+            && let Some(ctx) = guard.as_ref()
+        {
+            ctx.request_repaint()
+        }
+        ok
+    }
+}
+pub fn spawn(mail: Mail, replay: Option<Capture>) -> Sender<Request> {
     let (tx, rx) = mpsc::channel();
     if let Some(c) = replay {
-        let _ = events.send(Event::Scan(Arc::new(c.clone()), Arc::new(c.decode(1))));
+        mail.send(Msg::Scan(Arc::new(c.clone()), Arc::new(c.decode(1))));
         return tx;
     }
     let hotplug = tx.clone();
@@ -39,34 +76,51 @@ pub fn spawn(ctx: Context, events: Sender<Event>, replay: Option<Capture>) -> Se
     thread::spawn(move || {
         let mut generation = 0;
         for request in rx {
-            let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
+            let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
                 Request::Refresh => {
                     generation += 1;
                     let c = usb_core::capture();
                     let s = c.decode(generation);
-                    Event::Scan(Arc::new(c), Arc::new(s))
+                    Msg::Scan(Arc::new(c), Arc::new(s))
                 }
-                Request::Details(g, p) => match usb_core::details(&p) {
-                    Ok(d) => Event::Details(g, p.key, d),
-                    Err(_) => Event::Details(g, p.key, Details::default()),
-                },
-                Request::Eject(instance) => match usb_core::eject(&instance) {
-                    Ok(()) => Event::Ejected,
-                    Err(e) => Event::Error(format!("Eject · {e}")),
+                Request::Details(g, p) => {
+                    Msg::Details(g, p.key.clone(), usb_core::details(&p).unwrap_or_default())
+                }
+                Request::Eject {
+                    instance,
+                    name,
+                    drives,
+                } => match usb_core::eject(&instance) {
+                    Ok(()) => Msg::Ejected(name),
+                    Err(_) => {
+                        let mut programs: Vec<_> =
+                            drives.iter().flat_map(|d| usb_core::holders(d)).collect();
+                        programs.sort();
+                        programs.dedup();
+                        Msg::Busy {
+                            instance,
+                            name,
+                            drives,
+                            programs,
+                        }
+                    }
                 },
             }))
-            .unwrap_or_else(|_| Event::Error("USB".into()));
-            if events.send(event).is_err() {
+            .unwrap_or_else(|_| Msg::Error("USB".into()));
+            if !mail.send(msg) {
                 break;
             }
-            ctx.request_repaint();
         }
     });
     tx
 }
 impl App {
-    pub fn start_test(&mut self, ctx: &Context, c: Consent) {
-        if self.replay || self.bench.active.is_some() || !self.present(&c.target) || !c.checked {
+    pub fn start_test(&mut self, c: Consent) {
+        if self.bench.active.is_some()
+            || !c.checked
+            || !self.present(&c.target)
+            || self.replay && !self.demo
+        {
             return;
         }
         let mut t = c.target;
@@ -80,23 +134,23 @@ impl App {
         self.bench.samples.clear();
         self.bench.progress = None;
         self.bench.result = None;
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
+        let mail = self.mail.clone();
+        if self.demo {
+            thread::spawn(move || demo::measure(t, &stop, &mail));
+            return;
+        }
         thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 disk_bench::run(&t.volume, profile, c.bytes, &stop, |p| {
-                    let _ = tx.send(Event::Progress(p));
-                    ctx.request_repaint();
+                    mail.send(Msg::Progress(p));
                 })
             }))
             .unwrap_or_else(|_| Err(Failure::Io("I/O".into())));
-            let result = result.map(|r| {
+            mail.send(Msg::Finished(result.map(|r| {
                 t.record.timestamp = storage::now();
                 t.record.result = r;
                 t.record
-            });
-            let _ = tx.send(Event::Finished(result));
-            ctx.request_repaint();
+            })));
         });
     }
 }

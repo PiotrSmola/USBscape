@@ -1,833 +1,849 @@
-use super::*;
-use egui::{emath::TSTransform, epaint::CubicBezierShape, *};
-use paint::*;
-use usb_core::{Device, Hub, Port, Speed};
+//! The map: controllers, sockets and devices drawn like a wiring diagram.
+use crate::{glass::*, icons::*, theme::*, widgets::*, *};
+use egui::{epaint::CubicBezierShape, *};
+use usb_core::{Hub, Port, Speed};
 
-// Numbers are local to a hub. A bare "Port 3" on a child hub would be
-// indistinguishable from the port that is already in use on its parent.
-pub(super) fn faster_port<'a>(current: &Port, ports: &[&'a Port]) -> Option<&'a Port> {
-    ports.iter().copied().find(|p| {
-        p.hub_path == current.hub_path
-            && p.number != current.number
-            && p.usb3
-            && !p.internal
-            && p.device.is_none()
-            && p.error.is_none()
-    })
-}
+const PITCH: f32 = 64.;
+const CARD: f32 = 220.;
+const CARD_SIZE: Vec2 = vec2(230., 48.);
+const NEXT: f32 = 496.;
 
 struct Row<'a> {
-    port: &'a Port,
+    /// More than one entry stands for a run of free sockets.
+    ports: Vec<&'a Port>,
     pos: Pos2,
-    dot: bool,
 }
 struct Bus<'a> {
     hub: &'a Hub,
-    top: Pos2,
+    x: f32,
+    top: f32,
     bottom: f32,
-    depth: usize,
-    link: Option<Pos2>,
+    root: Option<usize>,
+    link: Option<(Pos2, Speed)>,
 }
 #[derive(Default)]
-struct Layout<'a> {
+struct Plan<'a> {
     rows: Vec<Row<'a>>,
     buses: Vec<Bus<'a>>,
     size: Vec2,
 }
-impl<'a> Layout<'a> {
-    fn tree(s: &'a Snapshot, m: &MapState, expert: bool) -> Self {
-        let mut layout = Self::default();
-        let mut y = 60.;
-        for h in &s.roots {
-            y = layout.hub(h, m, expert, 0, y, None) + 96.;
-        }
-        layout.size.y = (y - 80.).max(60.);
-        layout
+struct Rules<'a> {
+    map: &'a MapState,
+    expert: bool,
+    targets: HashSet<&'a str>,
+}
+impl Rules<'_> {
+    fn hidden(&self, p: &Port) -> bool {
+        let free = p.device.is_none() && p.error.is_none();
+        let internal = p.internal && !self.map.internal && !self.expert && !p.contains_disk();
+        // Soldered sockets without a device never matter to a person.
+        internal
+            || free && (self.map.empty_hidden || p.internal && !self.expert)
+            || self.map.disks && !p.contains_disk()
     }
+    fn rows<'a>(&self, hub: &'a Hub) -> Vec<Vec<&'a Port>> {
+        let mut out: Vec<Vec<&Port>> = Vec::new();
+        let mut run = false;
+        for p in hub.ports.iter().filter(|p| !self.hidden(p)) {
+            let plain = p.device.is_none()
+                && p.error.is_none()
+                && !self.expert
+                && !self.targets.contains(p.key.as_str());
+            match out.last_mut() {
+                Some(last) if run && plain && last[0].type_c == p.type_c => last.push(p),
+                _ => out.push(vec![p]),
+            }
+            run = plain;
+        }
+        out
+    }
+}
+impl<'a> Plan<'a> {
+    fn new(s: &'a Snapshot, rules: &Rules) -> Self {
+        let mut plan = Self::default();
+        let mut y = 74.;
+        for (i, h) in s.roots.iter().enumerate() {
+            let mut free = vec![y; 8];
+            let rows = rules.rows(h);
+            if rows.is_empty() && rules.map.disks {
+                continue;
+            }
+            plan.hub(h, rows, rules, Some(i), 0, y, None, &mut free);
+            y = free.iter().copied().fold(y, f32::max) + 74.;
+        }
+        plan.size.y = (y - 74. - PITCH + 30.).max(60.);
+        plan
+    }
+    #[allow(clippy::too_many_arguments)]
     fn hub(
         &mut self,
-        h: &'a Hub,
-        m: &MapState,
-        expert: bool,
+        hub: &'a Hub,
+        rows: Vec<Vec<&'a Port>>,
+        rules: &Rules,
+        root: Option<usize>,
         depth: usize,
         start: f32,
-        link: Option<Pos2>,
-    ) -> f32 {
-        let x = 22. + depth as f32 * 490.;
-        let mut y = start;
-        let mut dots = 0;
-        for p in &h.ports {
-            if (p.internal && !m.internal && !expert && !p.contains_disk())
-                || (p.device.is_none() && p.error.is_none() && m.empty_hidden)
-                || (m.disks && !p.contains_disk())
-            {
-                continue;
-            }
-            let dot = p.device.is_none() && p.error.is_none() && !expert;
-            if !dot && dots > 0 {
-                y += 48.;
-                dots = 0
-            }
-            let pos = pos2(x + if dot { (dots % 10) as f32 * 33. } else { 0. }, y);
-            self.rows.push(Row { port: p, pos, dot });
-            if dot {
-                dots += 1;
-                if dots % 10 == 0 {
-                    y += 36.
-                }
-                continue;
-            }
-            if let Some(sub) = p.device.as_ref().and_then(|d| d.hub.as_ref())
-                && !m.folded.contains(&p.key)
-            {
-                let end = self.hub(sub, m, expert, depth + 1, y, Some(pos + vec2(452., 0.)));
-                y = y.max(end - 66.);
-            }
-            y += 66.;
-        }
-        if dots > 0 {
-            y += 58.
-        }
-        let bottom = (y - 42.).max(start + 20.);
+        link: Option<(Pos2, Speed)>,
+        free: &mut Vec<f32>,
+    ) {
+        let x = depth as f32 * NEXT;
+        let n = rows.len().max(1) as f32;
+        free[depth] = start + n * PITCH;
         self.buses.push(Bus {
-            hub: h,
-            top: pos2(x, start),
-            bottom,
-            depth,
+            hub,
+            x,
+            top: start - 18.,
+            bottom: start + (n - 1.) * PITCH + 18.,
+            root,
             link,
         });
-        self.size.x = self.size.x.max(x + 470.);
-        y.max(start + 40.)
-    }
-}
-pub fn lens(ui: &Ui, clip: Rect) {
-    let Some(c) = ui.ctx().pointer_hover_pos().filter(|v| clip.contains(*v)) else {
-        return;
-    };
-    let radius = 73.;
-    let r = Rect::from_center_size(c, Vec2::splat(2. * radius));
-    let p = ui.painter().with_clip_rect(clip);
-    let shapes = ui.ctx().graphics(|g| {
-        g.get(p.layer_id())
-            .map(|l| {
-                l.all_entries()
-                    .filter(|s| {
-                        s.clip_rect.contains(c)
-                            && s.shape.visual_bounding_rect().intersects(r.shrink(34.))
-                            && !matches!(s.shape, Shape::Callback(_))
-                    })
-                    .map(|s| s.shape.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    });
-    p.circle_filled(c, radius + 4., Color32::from_black_alpha(30));
-    let scale = TSTransform::from_translation(-c.to_vec2()) * TSTransform::from_scaling(2.);
-    let transform = TSTransform::from_translation(c.to_vec2() * 2.) * scale;
-    let shapes: Vec<_> = shapes
-        .into_iter()
-        .map(|mut s| {
-            s.transform(transform);
-            s
-        })
-        .collect();
-    for index in 0..32 {
-        let y = radius * (index as f32 / 16. - 1.);
-        let w = (radius * radius - (y + radius / 32.).powi(2))
-            .max(0.)
-            .sqrt();
-        let strip = p.with_clip_rect(rect(c.x - w, c.y + y, 2. * w, radius / 16. + 0.5));
-        for s in &shapes {
-            if s.visual_bounding_rect().intersects(strip.clip_rect()) {
-                strip.add(s.clone());
-            }
-        }
-    }
-    p.circle_stroke(c, radius, Stroke::new(3.0_f32, Color32::WHITE));
-    p.circle_stroke(
-        c,
-        radius - 3.,
-        Stroke::new(2.0_f32, Color32::from_white_alpha(110)),
-    );
-    p.circle_filled(c + vec2(55., 56.), 16., Color32::WHITE);
-    text(&p, c + vec2(45., 56.), "2×", 13., true, Color32::BLACK);
-}
-impl App {
-    pub fn port_name(&self, p: &Port) -> String {
-        let mut label = format!("Port {}", p.number);
-        if p.type_c {
-            label.push_str(" · USB-C")
-        }
-        if let Some(l) = self.labels.get(&p.key).filter(|l| !l.name.is_empty()) {
-            label.push_str(" · ");
-            label.push_str(&l.name)
-        }
-        label
-    }
-    pub fn diagnosis(&self, d: &Device) -> &'static str {
-        if d.failed() {
-            self.lang.t(
-                "The system reported a device error.",
-                "System zgłosił błąd urządzenia.",
-            )
-        } else if d.limited() {
-            self.lang.t(
-                "The link is limiting this device. Try another port or cable.",
-                "Łącze ogranicza urządzenie. Spróbuj innego portu lub kabla.",
-            )
-        } else if d.speed == Speed::Unknown {
-            self.lang.t(
-                "Connection speed is unavailable.",
-                "Prędkość łącza jest nieznana.",
-            )
-        } else {
-            self.lang.t(
-                "No link speed issue detected.",
-                "Nie wykryto ograniczenia łącza.",
-            )
-        }
-    }
-    pub fn map_view(&mut self, ui: &mut Ui, area: Rect) {
-        let l = self.lang;
-        let pal = self.pal;
-        let snap = self.snap.clone();
-        let card = !self.select.is_empty() && snap.find(&self.select).is_some();
-        let mut canvas = area;
-        if card {
-            canvas.max.x -= 340.;
-        }
-        canvas.max.y -= 51.;
-        let ports = snap.ports();
-        let problem = ports
-            .iter()
-            .filter_map(|p| Some((*p, p.device.as_ref()?)))
-            .filter(|(_, d)| d.failed() || d.limited())
-            .max_by_key(|(_, d)| d.failed());
-        if let Some((port, dev)) = problem {
-            let (action, info) = if !dev.failed()
-                && dev.speed < Speed::Super
-                && let Some(other) = faster_port(port, &ports)
+        self.size.x = self.size.x.max(x + CARD + CARD_SIZE.x);
+        for (i, ports) in rows.into_iter().enumerate() {
+            let pos = pos2(x, start + i as f32 * PITCH);
+            let device = ports[0].device.as_ref();
+            if let Some(d) = device
+                && let Some(sub) = &d.hub
+                && !rules.map.folded.contains(&ports[0].key)
+                && depth + 1 < free.len()
             {
+                let inner = rules.rows(sub);
+                if !inner.is_empty() {
+                    // Centre a child next to its card while columns stay in order.
+                    let want = pos.y - ((inner.len() - 1) / 2) as f32 * PITCH;
+                    let from = pos + vec2(CARD + CARD_SIZE.x, 0.);
+                    let at = want.max(free[depth + 1]);
+                    let link = Some((from, d.speed));
+                    self.hub(sub, inner, rules, None, depth + 1, at, link, free);
+                }
+            }
+            self.rows.push(Row { ports, pos });
+        }
+    }
+}
+/// A bubble next to a socket, drawn on glass after the map itself.
+pub struct Callout {
+    pub body: Rect,
+    pub drop: Pos2,
+    pub scale: f32,
+    pub tip: words::Tip,
+    pub subject: String,
+}
+pub const INSPECTOR: f32 = 344.;
+const TOOLS: [(Icon, &str, &str); 7] = [
+    (Icon::Advice, "Port assistant", "Asystent portów"),
+    (Icon::Filter, "Filters", "Filtry"),
+    (Icon::Minus, "Zoom out", "Pomniejsz"),
+    (Icon::Plus, "Zoom in", "Powiększ"),
+    (Icon::Fit, "Fit to window", "Dopasuj do okna"),
+    (Icon::Lens, "Magnifier", "Lupa"),
+    (Icon::Refresh, "Refresh", "Odśwież"),
+];
+impl App {
+    pub fn assistant_open(&self) -> bool {
+        self.select.is_empty() && !self.map.quiet && self.snap.generation > 0
+    }
+    pub fn inspector_rect(&self, r: Rect) -> Option<Rect> {
+        let open = !self.select.is_empty() || self.assistant_open();
+        open.then(|| {
+            Rect::from_min_max(
+                pos2(r.right() - 20. - INSPECTOR, r.top() + 86.),
+                r.max - vec2(20., 18.),
+            )
+        })
+    }
+    fn tools_rect(&self, r: Rect) -> Rect {
+        let right = self.inspector_rect(r).map_or(r.right(), |i| i.left()) - 20.;
+        let w = TOOLS.len() as f32 * 38. + 14.;
+        rect(right - w, r.bottom() - 64., w, 46.)
+    }
+    fn filter_rect(&self, r: Rect) -> Rect {
+        let t = self.tools_rect(r);
+        rect(t.left(), t.top() - 142., 286., 128.)
+    }
+    pub fn map_panes(&self, r: Rect) -> Vec<Rect> {
+        let mut v = vec![self.tools_rect(r)];
+        v.extend(self.inspector_rect(r));
+        if self.map.filters {
+            v.push(self.filter_rect(r))
+        }
+        v
+    }
+    /// Cards, sockets and lines. Returns the bubbles that belong on glass.
+    pub fn map_view(&mut self, ui: &mut Ui, r: Rect, busy: bool) -> Vec<Callout> {
+        let (l, pal, snap) = (self.lang, self.pal, self.snap.clone());
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(r);
+        let open = Rect::from_min_max(
+            r.min + vec2(64., if r.width() < 1200. { 122. } else { 96. }),
+            pos2(
+                self.inspector_rect(r).map_or(r.right(), |i| i.left()) - 40.,
+                r.bottom() - 78.,
+            ),
+        );
+        if snap.roots.is_empty() {
+            let (title, body) = if snap.generation == 0 {
+                (l.t("Looking for USB devices…", "Szukam urządzeń USB…"), "")
+            } else {
                 (
-                    other.key.as_str(),
-                    format!(
-                        "{} · {} → {} ({})",
-                        dev.id.name,
-                        dev.speed.label(),
-                        l.t("Try a faster port", "Wypróbuj szybszy port"),
-                        self.port_name(other)
+                    l.t("No USB controllers found", "Nie znaleziono kontrolerów USB"),
+                    l.t(
+                        "The system does not share USB information here. Run with --demo to look around.",
+                        "System nie udostępnia tu informacji o USB. Uruchom z --demo, żeby się rozejrzeć.",
                     ),
                 )
-            } else {
-                (
-                    port.key.as_str(),
-                    format!("{} · {}", dev.id.name, self.diagnosis(dev)),
-                )
             };
-            let bar = rect(
-                canvas.left() + 14.,
-                canvas.top() + 6.,
-                canvas.width() - 36.,
-                33.,
-            );
-            let response = hit(ui, "diagnosis", bar, &info).on_hover_text(&info);
-            let painter = ui.painter();
-            painter.rect_filled(rect(bar.left(), bar.top() + 3., 3., 27.), 2, ORANGE);
-            cropped(
-                painter,
-                bar.left_center() + vec2(13., 0.),
-                &info,
-                13.,
-                bar.width() - 20.,
-                true,
-                pal.warn,
-            );
-            if response.clicked() {
-                self.select(action);
-                self.map.empty_hidden = false;
-                self.map.disks = false;
-                self.map.fit = true;
-            }
-            canvas.min.y += 45.;
-        }
-        let p = ui.painter().with_clip_rect(canvas);
-        let ctrl_y = area.bottom() - 34.;
-        let x = area.left() + 8.;
-        if button(
-            ui,
-            "filter",
-            rect(x, ctrl_y - 15., 78., 30.),
-            l.t("Filters", "Filtry"),
-            false,
-            self.map.empty_hidden || self.map.disks || self.map.internal,
-        )
-        .clicked()
-        {
-            self.map.fit = true;
-            ui.ctx().data_mut(|d| {
-                let id = Id::new("filter-open");
-                let v = d.get_temp::<bool>(id).unwrap_or_default();
-                d.insert_temp(id, !v)
-            });
-        }
-        for (i, (caption, id)) in [("−", "minus"), ("+", "plus"), ("↔", "fit"), ("2×", "lens")]
-            .into_iter()
-            .enumerate()
-        {
-            let b = button(
-                ui,
-                id,
-                rect(x + 84. + i as f32 * 36., ctrl_y - 15., 34., 30.),
-                caption,
-                false,
-                id == "lens" && self.map.lens,
-            );
-            if b.on_hover_text(match id {
-                "fit" => l.t("Fit map", "Dopasuj"),
-                "lens" => l.t("Magnifier", "Lupa"),
-                _ => "Zoom",
-            })
-            .clicked()
-            {
-                match id {
-                    "minus" => self.map.zoom = (self.map.zoom / 1.15).max(0.23),
-                    "plus" => self.map.zoom = (self.map.zoom * 1.15).min(3.),
-                    "fit" => self.map.fit = true,
-                    _ => self.map.lens = !self.map.lens,
-                }
-            }
-        }
-        if button(
-            ui,
-            "refresh",
-            rect(x + 230., ctrl_y - 15., 85., 30.),
-            l.t("Refresh", "Odśwież"),
-            false,
-            false,
-        )
-        .clicked()
-        {
-            let _ = self.req.send(Request::Refresh);
-        }
-        let mut bx = x + 338.;
-        for (s, name) in [
-            (Speed::Full, "12M"),
-            (Speed::High, "480M"),
-            (Speed::Super, "5G"),
-            (Speed::Plus, "10G"),
-            (Speed::Dual, "20G"),
-            (Speed::Unknown, l.t("Limited", "Ograniczone")),
-        ] {
-            if bx + 70. > canvas.right() {
-                break;
-            }
-            ui.painter().line_segment(
-                [pos2(bx, ctrl_y), pos2(bx + 17., ctrl_y)],
-                Stroke::new(
-                    2.5_f32,
-                    if s == Speed::Unknown {
-                        ORANGE
-                    } else {
-                        color(s)
-                    },
-                ),
-            );
-            text(
-                ui.painter(),
-                pos2(bx + 22., ctrl_y),
-                name,
-                12.,
+            centered(&p, open.center(), title, 20., true, pal.ink);
+            centered(
+                &p,
+                open.center() + vec2(0., 28.),
+                body,
+                13.5,
                 false,
                 pal.sub,
             );
-            bx += 68.;
+            return vec![];
         }
-        if ui.ctx().data(|d| {
-            d.get_temp::<bool>(Id::new("filter-open"))
-                .unwrap_or_default()
-        }) {
-            egui::Area::new(Id::new("filters"))
-                .fixed_pos(pos2(x, ctrl_y - 168.))
-                .order(Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.checkbox(
-                            &mut self.map.empty_hidden,
-                            l.t("Hide free ports", "Ukryj wolne porty"),
-                        );
-                        ui.add_enabled(
-                            !self.settings.expert,
-                            Checkbox::new(
-                                &mut self.map.internal,
-                                l.t("Show internal devices", "Pokaż urządzenia wewnętrzne"),
-                            ),
-                        );
-                        ui.checkbox(&mut self.map.disks, l.t("Storage only", "Tylko nośniki"));
-                        if ui.button(l.t("Done", "Gotowe")).clicked() {
-                            ui.ctx()
-                                .data_mut(|d| d.insert_temp(Id::new("filter-open"), false));
-                            self.map.fit = true;
-                        }
-                    });
-                });
-        }
-        if snap.roots.is_empty() {
-            let msg = if snap.generation == 0 {
-                l.t("Scanning USB…", "Wykrywanie USB…")
-            } else if !snap.warnings.is_empty() {
-                l.t(
-                    "USB access is unavailable in this environment. Try --demo.",
-                    "Brak dostępu do USB w tym środowisku. Wypróbuj --demo.",
-                )
-            } else {
-                l.t(
-                    "No USB controllers found. Check device access and refresh.",
-                    "Brak kontrolerów USB. Sprawdź dostęp i odśwież mapę.",
-                )
-            };
-            p.text(
-                canvas.center(),
-                Align2::CENTER_CENTER,
-                msg,
-                font(17., true),
-                pal.sub,
-            );
-            return;
-        }
-        let bg = ui.interact(canvas, Id::new("pan"), Sense::click_and_drag());
-        if bg.dragged() {
-            self.map.pan += bg.drag_delta()
-        }
-        if bg.double_clicked() {
+        let advice = self.advice.clone();
+        let rules = Rules {
+            map: &self.map,
+            expert: self.settings.expert,
+            targets: advice.iter().filter_map(|a| a.target()).collect(),
+        };
+        let plan = Plan::new(&snap, &rules);
+        if self.map.size != plan.size && self.map.size != Vec2::ZERO && self.map.zoom < 1. {
             self.map.fit = true
         }
-        let graph = Layout::tree(&snap, &self.map, self.settings.expert);
-        if self.map.fit {
-            self.map.zoom = ((canvas.width() - 50.) / graph.size.x)
-                .min((canvas.height() - 40.) / graph.size.y)
-                .clamp(0.35, 1.1);
-            self.map.pan = vec2(20., 18.);
-            self.map.fit = false;
+        self.map.size = plan.size;
+        let canvas = ui.interact(r, Id::new("canvas"), Sense::click_and_drag());
+        if canvas.dragged() {
+            self.map.pan += canvas.drag_delta()
         }
-        if let Some(mouse) = ui.ctx().pointer_hover_pos().filter(|v| canvas.contains(*v)) {
-            let delta = ui.input(|i| i.smooth_scroll_delta.y);
+        if canvas.double_clicked() {
+            self.map.fit = true
+        } else if canvas.clicked() {
+            self.select.clear();
+            self.map.filters = false;
+        }
+        if self.map.fit {
+            let z = (open.width() / plan.size.x).min(open.height() / plan.size.y);
+            self.map.zoom = z.clamp(0.68, 1.);
+            self.map.pan = open.min - r.min;
+            self.map.fit = false;
+            self.map.reveal = true;
+        }
+        if std::mem::take(&mut self.map.reveal)
+            && let Some(row) = plan
+                .rows
+                .iter()
+                .find(|w| w.ports.iter().any(|p| p.key == self.select))
+        {
             let z = self.map.zoom;
-            self.map.zoom = (z * (delta * 0.003).exp()).clamp(0.23, 3.);
-            let center = mouse - canvas.min;
-            self.map.pan = center - (center - self.map.pan) * (self.map.zoom / z);
+            let min = r.min + self.map.pan + row.pos.to_vec2() * z;
+            let seen = Rect::from_min_size(min, vec2(CARD + CARD_SIZE.x, 40.) * z);
+            let shift = |a: f32, b: f32, from: f32, to: f32| {
+                if a < from { from - a } else { (to - b).min(0.) }
+            };
+            self.map.pan += vec2(
+                shift(seen.left(), seen.right(), open.left(), open.right()),
+                shift(seen.top(), seen.bottom(), open.top(), open.bottom()),
+            );
+        }
+        let pointer = ctx.pointer_hover_pos().filter(|_| !busy);
+        let free = |m: &Pos2| {
+            r.contains(*m) && m.y > 76. && !self.map_panes(r).iter().any(|g| g.contains(*m))
+        };
+        if let Some(m) = pointer.filter(free) {
+            let (wheel, pinch) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            self.zoom_at(m - r.min, (wheel * 0.003).exp() * pinch);
         }
         let z = self.map.zoom;
-        let at = |v: Pos2| canvas.min + self.map.pan + v.to_vec2() * z;
-        let origin = at(Pos2::ZERO);
+        let origin = r.min + self.map.pan;
         let at = |v: Pos2| origin + v.to_vec2() * z;
-        for bus in &graph.buses {
-            let a = at(bus.top);
-            let end = at(pos2(bus.top.x, bus.bottom));
-            if let Some(link) = bus.link {
-                let b = at(link);
+        let size = |s: f32| (s * z * 2.).round() * 0.5;
+        let motion = self.motion();
+        // Rows glide to a new place when something above them appears.
+        let glide = |key: &str, y: f32| {
+            let id = Id::new(("row", key));
+            spring(&ctx, id, y, motion, 260., 26.).0
+        };
+        for bus in &plan.buses {
+            if let Some((from, speed)) = bus.link {
+                let y = from.y.clamp(bus.top + 6., bus.bottom - 6.);
+                let (a, b) = (at(from), at(pos2(bus.x, y)));
+                let bend = vec2((b.x - a.x) * 0.5, 0.);
                 p.add(CubicBezierShape::from_points_stroke(
-                    [b, b + vec2(18. * z, 0.), a - vec2(18. * z, 0.), a],
+                    [a, a + bend, b - bend, b],
                     false,
                     Color32::TRANSPARENT,
-                    Stroke::new(2. * z, color(Speed::Super)),
+                    Stroke::new(3. * z, pal.speed(speed)),
                 ));
             }
-            p.line_segment([a - vec2(0., 14. * z), end], Stroke::new(7. * z, pal.ink));
-            let h = bus.hub;
-            let name = if h.name.is_empty() {
-                "USB Hub"
-            } else {
-                &h.name
+            let body = Rect::from_min_max(
+                at(pos2(bus.x - 4., bus.top)),
+                at(pos2(bus.x + 4., bus.bottom)),
+            );
+            p.rect_filled(body, 3. * z, pal.ink);
+            let Some(index) = bus.root else { continue };
+            let (title, mut note) = self.root_name(bus.hub, index);
+            if self.settings.expert && !bus.hub.name.is_empty() {
+                note = bus.hub.name.clone();
+            }
+            let head = pos2(bus.x - 12., bus.top - 36.);
+            text(&p, at(head), &title, size(16.), true, pal.ink);
+            let (note, c) = match bus.hub.error {
+                Some(code) => (
+                    format!("{note} · {} ({code})", l.t("no access", "brak dostępu")),
+                    pal.warn,
+                ),
+                None => (note, pal.sub),
             };
-            cropped(
-                &p,
-                a - vec2(8., 51.) * z,
-                name,
-                15. * z,
-                450. * z,
-                true,
-                pal.ink,
-            );
-            let power: u32 = h
-                .ports
+            let w = 480. * z;
+            cropped(&p, at(head + vec2(0., 20.)), &note, size(12.), w, false, c);
+        }
+        let needle = self.search.trim().to_lowercase();
+        let mut picked = None;
+        let mut fold = None;
+        let mut callouts = vec![];
+        let mut seen = HashMap::new();
+        for row in &plan.rows {
+            let port = row.ports[0];
+            let device = port.device.as_ref();
+            let y = glide(&port.key, row.pos.y);
+            let a = at(pos2(row.pos.x, y));
+            let target = advice
                 .iter()
-                .filter_map(|port| self.details.get(&port.key)?.power_ma.map(u32::from))
-                .sum();
-            let budget = h.budget();
-            let mut s = format!(
-                "{} · {} {}",
-                if bus.depth == 0 {
-                    l.t("Root hub", "Główny hub")
-                } else {
-                    "Hub"
-                },
-                h.ports.len(),
-                l.t("ports", "portów")
-            );
-            if power != 0 {
-                let complete = h.ports.iter().filter(|p| p.device.is_some()).all(|p| {
-                    self.details
-                        .get(&p.key)
-                        .is_some_and(|v| v.power_ma.is_some())
-                });
-                let prefix = if complete { "" } else { "≥" };
-                s += &format!(" · {prefix}{power}/{budget} mA");
-                let bar = Rect::from_min_size(a + vec2(245., -35.) * z, vec2(115., 6.) * z);
-                p.rect_filled(bar, 3, pal.line);
-                let fraction = (power as f32 / budget.max(1) as f32).min(1.);
-                p.rect_filled(
-                    Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
-                    3,
-                    if power > budget { ORANGE } else { GREEN },
-                );
-            }
-            if let Some(code) = h.error {
-                s += l.t(" · Limited data", " · Ograniczone dane");
-                if self.settings.expert {
-                    s += &format!(" ({code})")
+                .find(|a| a.target() == Some(port.key.as_str()));
+            let slow = advice.iter().any(|a| a.subject() == port.key);
+            let bad = device.is_some_and(|d| d.failed()) || port.error.is_some() || slow;
+            let c = match device {
+                _ if bad => pal.speed(Speed::High).lerp_to_gamma(ORANGE, 1.),
+                Some(d) => pal.speed(d.speed),
+                None => pal.faint,
+            };
+            let name = match row.ports.len() {
+                1 => self.port_name(port),
+                n => {
+                    let kind = if port.type_c {
+                        "USB-C"
+                    } else {
+                        l.t("Ports", "Porty")
+                    };
+                    format!("{kind} {}–{}", port.number, row.ports[n - 1].number)
                 }
+            };
+            let words = match device {
+                Some(d) => format!(
+                    "{name} {} {} {} {} {}",
+                    d.id.name,
+                    d.hardware_id(),
+                    l.kind(d.kind()),
+                    d.id.manufacturer,
+                    self.whereabouts(port, d),
+                )
+                .to_lowercase(),
+                None => format!("{name} {}", l.t("free", "wolny")).to_lowercase(),
+            };
+            let hit_search = needle.is_empty() || words.contains(&needle);
+            let mut q = p.clone();
+            if !hit_search {
+                q.set_opacity(0.22)
             }
-            text(
-                &p,
-                a - vec2(8., 31.) * z,
-                &s,
-                12. * z,
-                false,
-                if power > budget || h.error.is_some() {
+            let q = &q;
+            let selected = self.select == port.key;
+            let socket_at = Rect::from_center_size(a + vec2(37., 0.) * z, vec2(36., 18.) * z);
+            let label_at = a + vec2(66., -12.) * z;
+            let heavy = device.is_some_and(|d| d.speed >= Speed::Super);
+            if let Some(d) = device {
+                let card = Rect::from_min_size(a + vec2(CARD, -24.) * z, CARD_SIZE * z);
+                let id = Id::new(("card", &port.key));
+                if self.map.fresh.remove(&port.key) && motion {
+                    set_spring(&ctx, id, 150.);
+                }
+                let (off, _) = spring(&ctx, id, 0., motion, 210., 17.);
+                let card = card.translate(vec2(off * z, 0.));
+                seen.insert(port.key.clone(), (pos2(row.pos.x, y), d.id.name.clone()));
+                let area = Rect::from_min_max(a - vec2(0., 24.) * z, card.max);
+                let res = hit(ui, ("node", &port.key), area.intersect(r), &words);
+                if res.clicked() {
+                    picked = Some(port.key.clone())
+                }
+                let width = if heavy { 3. } else { 2. };
+                q.line_segment([a, card.left_center()], Stroke::new(width * z, c));
+                socket(q, socket_at, c, pal.card, port.type_c, true);
+                let label = if slow && !d.failed() && port.type_c {
+                    c
+                } else if bad {
                     pal.warn
                 } else {
                     pal.sub
-                },
-            );
-        }
-        let old = self.map.old.clone();
-        let elapsed = old
-            .as_ref()
-            .map(|(_, t)| t.elapsed().as_secs_f32())
-            .unwrap_or(1.);
-        if elapsed < 0.36 {
-            ui.ctx().request_repaint()
-        } else {
-            self.map.old = None
-        }
-        let prev = old
-            .as_ref()
-            .map(|(s, _)| Layout::tree(s, &self.map, self.settings.expert));
-        if let Some(g) = &prev
-            && elapsed < 0.25
-        {
-            for r in &g.rows {
-                if let Some(d) = &r.port.device
-                    && snap
-                        .find(&r.port.key)
-                        .and_then(|p| p.device.as_ref())
-                        .is_none()
-                {
-                    let mut ghost = p.clone();
-                    ghost.set_opacity(1. - elapsed * 4.);
-                    let rect = Rect::from_min_size(
-                        at(r.pos) + vec2(210. - elapsed * 580., -23.) * z,
-                        vec2(234., 46.) * z,
-                    );
-                    ghost.rect_filled(rect, 12, pal.card);
-                    cropped(
-                        &ghost,
-                        rect.left_center() + vec2(12., 0.),
-                        &d.id.name,
-                        13. * z,
-                        208. * z,
-                        true,
-                        pal.ink,
-                    );
-                }
-            }
-        }
-        let mut picked = None;
-        for row in &graph.rows {
-            let port = row.port;
-            let d = port.device.as_ref();
-            let prev = prev
-                .as_ref()
-                .and_then(|g| g.rows.iter().find(|r| r.port.key == port.key));
-            let t = (elapsed / 0.35).min(1.);
-            let a = at(prev
-                .map(|r| r.pos.lerp(row.pos, t * t * (3. - 2. * t)))
-                .unwrap_or(row.pos));
-            let added = prev.is_none_or(|r| r.port.device.is_none()) && d.is_some() && t < 1.;
-            let mut pn = p.clone();
-            let name = self.port_name(port);
-            let selected = self.select == port.key;
-            let info = d
-                .map(|d| {
-                    format!(
-                        "{} {} {} {} {:?}",
-                        d.id.name,
-                        d.hardware_id(),
-                        d.id.service,
-                        d.id.class,
-                        d.id.interfaces
-                    )
-                })
-                .unwrap_or_default();
-            let search = format!("{name} {info} {}", port.key).to_lowercase();
-            let matched = self.search.is_empty() || search.contains(&self.search.to_lowercase());
-            if !matched {
-                pn.set_opacity(0.25);
-            }
-            let c = match d {
-                Some(d) if d.limited() || d.failed() => ORANGE,
-                Some(d) => color(d.speed),
-                None if port.error.is_some() => ORANGE,
-                None if port.usb3 => color(Speed::Super),
-                None => pal.sub,
-            };
-            let socket_center = a + vec2(36., 0.) * z;
-            let slide = if added {
-                (1. - t).powi(3) * (t * 7.).cos() * 130.
-            } else {
-                0.
-            };
-            let card = Rect::from_min_size(a + vec2(211. - slide, -24.) * z, vec2(241., 48.) * z);
-            let mut rr = if row.dot {
-                Rect::from_center_size(socket_center, Vec2::splat(27. * z))
-            } else {
-                Rect::from_min_max(a + vec2(6., -24.) * z, card.max)
-            };
-            rr = rr.intersect(canvas);
-            if !rr.is_positive() {
-                continue;
-            }
-            let desc = format!("{name} {info}");
-            let res = hit(ui, ("node", &port.key), rr, &desc).on_hover_text(&desc);
-            if row.dot {
-                pn.circle(
-                    socket_center,
-                    7. * z,
-                    if selected || res.hovered() {
-                        c
-                    } else {
-                        pal.card
-                    },
-                    Stroke::new(2. * z, c),
-                );
-            } else {
-                let thickness = if d.is_some_and(|d| d.speed >= Speed::Super) {
-                    3.
-                } else {
-                    1.7
                 };
-                let b = if d.is_some() {
-                    card.left_center()
-                } else {
-                    socket_center
+                cropped(q, label_at, &name, size(12.), 148. * z, bad, label);
+                let lift = ease(&ctx, res.id.with("lift"), res.hovered(), motion, 0.14);
+                let drop = Shadow {
+                    offset: [0, (2. + 3. * lift) as i8],
+                    blur: (8. + 8. * lift) as u8,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if pal.dark { 90 } else { 30 }),
                 };
-                pn.line_segment([a, b], Stroke::new(thickness * z, c));
-                socket(
-                    &pn,
-                    Rect::from_center_size(socket_center, vec2(35., 17.) * z),
-                    c,
-                    port.type_c,
-                );
-                let title = if port.error.is_some() {
-                    format!("{name} · {}", l.t("Unavailable", "Brak dostępu"))
-                } else if d.is_none() {
-                    format!("{name} · {}", l.t("Free", "Wolny"))
+                q.add(drop.as_shape(card, 12. * z));
+                let edge = if selected {
+                    Stroke::new(2.0_f32, pal.ink)
+                } else if !needle.is_empty() && hit_search {
+                    Stroke::new(2.0_f32, pal.brand)
+                } else if bad {
+                    Stroke::new(1.6_f32, ORANGE)
                 } else {
-                    name.clone()
+                    Stroke::new(1.0_f32, pal.line)
                 };
-                cropped(
-                    &pn,
-                    a + vec2(64., -12.) * z,
-                    &title,
-                    12. * z,
-                    144. * z,
-                    false,
-                    if selected || port.error.is_some() {
-                        c
-                    } else {
-                        pal.sub
-                    },
+                q.rect(card, 12. * z, pal.card, edge, StrokeKind::Inside);
+                let tile = Rect::from_center_size(
+                    card.left_center() + vec2(24., 0.) * z,
+                    Vec2::splat(27. * z),
                 );
-                if let Some(dev) = d {
-                    shadow(&pn, card, 12, false);
-                    let border = if selected {
-                        pal.ink
-                    } else if res.hovered() || !self.search.is_empty() && matched {
-                        BLUE
-                    } else if dev.limited() || dev.failed() {
-                        ORANGE
-                    } else {
-                        pal.line
-                    };
-                    pn.rect(
-                        card,
-                        12,
-                        pal.card,
-                        Stroke::new(if selected { 2_f32 } else { 1.3_f32 }, border),
-                        StrokeKind::Inside,
-                    );
-                    let badge = Rect::from_center_size(
-                        card.left_center() + vec2(24. * z, 0.),
-                        Vec2::splat(27. * z),
-                    );
-                    pn.rect_filled(badge, 7, c.gamma_multiply(0.13));
-                    socket(
-                        &pn,
-                        Rect::from_center_size(badge.center(), vec2(17., 10.) * z),
-                        c,
-                        port.type_c,
-                    );
-                    let drives = dev
-                        .id
-                        .volumes
+                q.rect_filled(tile, 7. * z, c.gamma_multiply(0.15));
+                draw(q, of(d), tile.center(), 17. * z, 2., c);
+                let hub = d.hub.as_ref().filter(|h| !h.ports.is_empty());
+                let room = CARD_SIZE.x - if hub.is_some() { 78. } else { 56. };
+                let tail =
+                    d.id.volumes
                         .iter()
                         .map(|v| v.drive.as_str())
+                        .chain(d.serial_port())
                         .collect::<Vec<_>>()
                         .join(" ");
-                    let plus = if dev.hub.is_some() {
-                        if self.map.folded.contains(&port.key) {
-                            "[+] "
-                        } else {
-                            "[−] "
-                        }
+                let tail_w = if tail.is_empty() {
+                    0.
+                } else {
+                    galley(q, &tail, size(13.), true, pal.ink, 80. * z).size().x / z + 14.
+                };
+                let line = card.left_center() + vec2(46., -8.) * z;
+                let w = (room - tail_w) * z;
+                let w = cropped(q, line, &d.id.name, size(13.), w, true, pal.ink);
+                if !tail.is_empty() {
+                    let dot = line + vec2(w + 7. * z, 0.);
+                    q.circle_filled(dot, 1.6 * z, pal.sub);
+                    text(q, dot + vec2(7. * z, 0.), &tail, size(13.), true, pal.ink);
+                }
+                let note = if d.failed() {
+                    l.t("does not work", "nie działa").to_owned()
+                } else if d.limited() {
+                    let can = l.t("can do", "potrafi");
+                    format!("{}, {can} {}", d.speed.label(), d.max_speed.label())
+                } else if let Some(h) = hub {
+                    let ports = l.plural(
+                        h.ports.len(),
+                        ["port", "ports"],
+                        ["port", "porty", "portów"],
+                    );
+                    format!("{} · {ports}", d.speed.label())
+                } else if d.disk() {
+                    format!(
+                        "{} · {}",
+                        d.speed.label(),
+                        l.t("full speed", "pełna prędkość")
+                    )
+                } else {
+                    d.speed.label().to_owned()
+                };
+                let c = if bad { pal.warn } else { pal.sub };
+                let at_note = card.left_center() + vec2(46., 9.) * z;
+                cropped(q, at_note, &note, size(12.), room * z, false, c);
+                if let Some(h) = hub {
+                    let folded = self.map.folded.contains(&port.key);
+                    let knob = card.right_center() - vec2(20., 0.) * z;
+                    let area = Rect::from_center_size(knob, Vec2::splat(24. * z));
+                    let say = if folded {
+                        l.t("Expand", "Rozwiń")
                     } else {
-                        ""
+                        l.t("Fold", "Zwiń")
                     };
-                    let name = format!("{plus}{}  {drives}", dev.id.name);
-                    cropped(
-                        &pn,
-                        card.left_center() + vec2(44., -8.) * z,
-                        &name,
-                        13.4 * z,
-                        190. * z,
-                        true,
-                        pal.ink,
-                    );
-                    let mut subtitle = dev.speed.label().to_string();
-                    if dev.limited() {
-                        subtitle += &format!("  →  {}", dev.max_speed.label());
+                    let res = hit(ui, ("fold", &port.key), area.intersect(r), say);
+                    if res.clicked() {
+                        fold = Some(port.key.clone())
                     }
-                    if self.settings.expert {
-                        subtitle += &format!(" · {}", dev.hardware_id());
+                    if res.hovered() {
+                        q.circle_filled(knob, 12. * z, pal.hover);
                     }
-                    if dev.failed() {
-                        subtitle += &format!(" · ! {}", dev.id.problem);
+                    if folded {
+                        let n = h.ports.iter().filter(|p| p.device.is_some()).count();
+                        centered(q, knob, &format!("+{n}"), size(12.), true, pal.sub);
+                    } else {
+                        draw(q, Icon::Minus, knob, 13. * z, 2.2, pal.faint);
                     }
-                    cropped(
-                        &pn,
-                        card.left_center() + vec2(44., 9.) * z,
-                        &subtitle,
-                        11.8 * z,
-                        191. * z,
-                        false,
-                        if dev.limited() || dev.failed() {
-                            pal.warn
-                        } else {
-                            pal.sub
-                        },
-                    );
+                }
+            } else {
+                let area = Rect::from_min_max(a - vec2(0., 20.) * z, a + vec2(210., 20.) * z);
+                let res = hit(ui, ("node", &port.key), area.intersect(r), &words);
+                if res.clicked() {
+                    picked = Some(port.key.clone())
+                }
+                let glow = target.is_some();
+                let c = if glow { pal.speed(Speed::Super) } else { c };
+                let line = Stroke::new(1.6 * z, if glow { c } else { pal.faint });
+                q.line_segment([a, socket_at.left_center()], line);
+                if glow || selected {
+                    let beat = if glow && motion {
+                        ctx.request_repaint_after(Duration::from_millis(33));
+                        0.5 + 0.5 * (ctx.input(|i| i.time) * 2.4).sin() as f32
+                    } else {
+                        0.6
+                    };
+                    for i in 0..4 {
+                        let grow = (2. + i as f32 * (1.5 + beat)) * z;
+                        let c = c.gamma_multiply(0.2);
+                        q.rect_filled(socket_at.expand(grow), (4. + grow).min(14.), c);
+                    }
+                }
+                empty_socket(q, socket_at, c, pal.card);
+                let state = if port.error.is_some() {
+                    l.t("no access", "brak dostępu")
+                } else if row.ports.len() > 1 {
+                    l.t("free", "wolne")
+                } else if port.usb3 {
+                    l.t("free, USB 3", "wolny, USB 3")
+                } else {
+                    l.t("free", "wolny")
+                };
+                let fast = row.ports.len() > 1 && row.ports.iter().all(|p| p.usb3);
+                let state = if fast {
+                    format!("{state}, USB 3")
+                } else {
+                    state.into()
+                };
+                let c = if glow { c } else { pal.sub };
+                let pos = a + vec2(66., 0.) * z;
+                let label = format!("{name} · {state}");
+                let bold = glow || selected;
+                let w = cropped(q, pos, &label, size(12.), 400. * z, bold, c);
+                if selected && !glow {
+                    let y = pos.y + 10. * z;
+                    q.hline(pos.x..=pos.x + w, y, Stroke::new(1.5_f32, pal.ink));
                 }
             }
-            if res.clicked() {
-                if d.is_some_and(|v| v.hub.is_some())
-                    && (res
-                        .interact_pointer_pos()
-                        .is_some_and(|p| p.x < card.left() + 68. * z)
-                        || selected)
-                    && !self.map.folded.remove(&port.key)
-                {
-                    self.map.folded.insert(port.key.clone());
-                }
-                picked = Some(port.key.clone());
+            if let Some(advice) = target
+                && let Some(tip) = self.callout(advice)
+            {
+                let free = device.is_none();
+                let dy = if free { -28. } else { 30. };
+                let body = Rect::from_min_size(a + vec2(CARD + 12., dy) * z, vec2(284., 56.) * z);
+                callouts.push(Callout {
+                    drop: a + vec2(if free { 210. } else { CARD - 6. }, dy + 28.) * z,
+                    body,
+                    scale: z,
+                    tip,
+                    subject: advice.subject().into(),
+                });
             }
-            res.context_menu(|ui| {
-                if let Some(dev) = d {
-                    if !dev.id.volumes.is_empty()
-                        && ui.button(l.t("Speed test", "Test prędkości")).clicked()
-                    {
-                        self.open_test(ui.ctx(), &port.key);
-                        ui.close()
-                    }
-                    if ui.button(l.t("Copy VID:PID", "Kopiuj VID:PID")).clicked() {
-                        ui.ctx().copy_text(dev.hardware_id());
-                        ui.close()
-                    }
-                    if self.can_eject(dev)
-                        && ui
-                            .button(l.t("Safely eject", "Wysuń bezpiecznie"))
-                            .clicked()
-                    {
-                        self.eject(dev);
-                        ui.close()
-                    }
-                }
-                if ui
-                    .button(l.t("Edit port label", "Zmień etykietę"))
-                    .clicked()
-                {
-                    picked = Some(port.key.clone());
-                    ui.close()
-                }
-                if ui
-                    .button(l.t("System devices", "Urządzenia systemowe"))
-                    .clicked()
-                {
-                    platform::manager();
-                    ui.close()
-                }
+        }
+        self.map.seen = seen;
+        self.map.ghosts.retain(|(pos, name, t)| {
+            let t = t.elapsed().as_secs_f32() / 0.32;
+            if t >= 1. || !motion {
+                return false;
+            }
+            let mut q = p.clone();
+            q.set_opacity(1. - t);
+            let min = at(*pos) + vec2(CARD + 120. * t * t, -24.) * z;
+            let card = Rect::from_min_size(min, CARD_SIZE * z);
+            let line = Stroke::new(1.0_f32, pal.line);
+            q.rect(card, 12. * z, pal.card, line, StrokeKind::Inside);
+            let line = card.left_center() + vec2(46., -8.) * z;
+            cropped(&q, line, name, size(13.), 170. * z, true, pal.ink);
+            ctx.request_repaint();
+            true
+        });
+        if let Some(k) = fold {
+            if !self.map.folded.remove(&k) {
+                self.map.folded.insert(k);
+            }
+        } else if let Some(k) = picked {
+            self.select(&k)
+        }
+        // Enter jumps to the first match of a search.
+        if !needle.is_empty() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+            let found = snap.ports().into_iter().find(|p| {
+                p.device.as_ref().is_some_and(|d| {
+                    let all = format!("{} {} {}", d.id.name, d.hardware_id(), self.port_name(p));
+                    all.to_lowercase().contains(&needle)
+                })
             });
+            if let Some(k) = found.map(|p| p.key.clone()) {
+                self.select(&k)
+            }
+        }
+        self.legend(&p, r);
+        callouts
+    }
+    fn zoom_at(&mut self, center: Vec2, by: f32) {
+        let old = self.map.zoom;
+        self.map.zoom = (old * by).clamp(0.3, 2.5);
+        self.map.pan = center - (center - self.map.pan) * (self.map.zoom / old);
+    }
+    fn legend(&self, p: &Painter, r: Rect) {
+        let (pal, l) = (self.pal, self.lang);
+        let end = self.tools_rect(r).left() - 12.;
+        let y = r.bottom() - 38.;
+        let mut x = r.left() + 24.;
+        let slower = l.t("slower than it can", "wolniej, niż potrafi");
+        for (name, c) in [
+            ("12 Mb/s", pal.speed(Speed::Full)),
+            ("480 Mb/s", pal.speed(Speed::High)),
+            ("5 Gb/s", pal.speed(Speed::Super)),
+            ("10 Gb/s", pal.speed(Speed::Plus)),
+            ("20 Gb/s", pal.speed(Speed::Dual)),
+            (slower, ORANGE),
+        ] {
+            let w = galley(p, name, 12., false, pal.sub, 200.).size().x;
+            if x + 30. + w > end {
+                break;
+            }
+            p.hline(x..=x + 23., y, Stroke::new(3.0_f32, c));
+            text(p, pos2(x + 31., y), name, 12., false, pal.sub);
+            x += 31. + w + 20.;
+        }
+    }
+    /// Panes above the map. The scene below has been captured by now.
+    pub fn map_glass(&mut self, ui: &mut Ui, r: Rect, callouts: Vec<Callout>, busy: bool) {
+        let (l, pal, ctx) = (self.lang, self.pal, ui.ctx().clone());
+        let p = ui.painter().with_clip_rect(r);
+        for c in &callouts {
+            let z = c.scale;
+            let drop = Rect::from_center_size(c.drop, vec2(20., 18.) * z);
+            let blobs = [Blob::pane(c.body, 26. * z), Blob::pane(drop, 9. * z)];
+            self.pour(&p, &blobs, 10. * z, 22. * z);
+            let w = c.body.width() - 44. * z;
+            let size = |s: f32| (s * z * 2.).round() * 0.5;
+            let left = c.body.left_center() + vec2(24. * z, 0.);
+            let up = vec2(0., 9. * z);
+            cropped(&p, left - up, &c.tip.title, size(13.5), w, true, pal.ink);
+            cropped(&p, left + up, &c.tip.body, size(12.), w, false, pal.sub);
+            if hit(
+                ui,
+                ("callout", &c.subject),
+                c.body.intersect(r),
+                &c.tip.title,
+            )
+            .clicked()
+            {
+                self.select(&c.subject)
+            }
         }
         if self.map.lens {
-            lens(ui, canvas)
+            self.capture(ui, 1, &[r]);
+            self.lens(ui, r, busy);
         }
-        if let Some(k) = picked {
-            self.select(&k);
+        let tools = self.tools_rect(r);
+        let mut blobs = vec![Blob::pane(tools, 23.)];
+        let filter = self.filter_rect(r);
+        if self.map.filters {
+            let neck = pos2(tools.left() + 64., tools.top() - 6.);
+            blobs.push(Blob::pane(filter, 24.));
+            blobs.push(Blob::pane(
+                Rect::from_center_size(neck, vec2(26., 30.)),
+                13.,
+            ));
         }
-        if let Some(port) = snap.find(&self.select) {
-            let card = rect(
-                area.right() - 343.,
-                area.top() + 4.,
-                332.,
-                area.height() - 22.,
+        self.pour(&p, &blobs, 11., 22.);
+        ui.interact(tools, Id::new("tools"), Sense::click_and_drag());
+        for (i, (icon, en, polish)) in TOOLS.into_iter().enumerate() {
+            let at = rect(
+                tools.left() + 7. + i as f32 * 38.,
+                tools.top() + 4.,
+                38.,
+                38.,
             );
-            self.glass(ui.painter(), card, 28, false);
-            self.inspector(ui, card.shrink2(vec2(23., 23.)), port, false);
+            let on = match icon {
+                Icon::Lens => self.map.lens,
+                Icon::Filter => {
+                    self.map.filters || self.map.empty_hidden || self.map.disks || self.map.internal
+                }
+                Icon::Advice => self.assistant_open(),
+                _ => false,
+            };
+            let clicked = icon_button(ui, icon, at, l.t(en, polish), on, pal).clicked();
+            if icon == Icon::Advice && !on && !self.advice.is_empty() {
+                let c = at.center() + vec2(9., -9.);
+                p.circle_filled(c, 7.5, ORANGE);
+                let n = self.advice.len().min(9).to_string();
+                centered(&p, c, &n, 10.5, true, Color32::WHITE);
+            }
+            if !clicked {
+                continue;
+            }
+            let middle = r.size() * 0.5;
+            match icon {
+                Icon::Advice => {
+                    self.map.quiet = on;
+                    self.select.clear();
+                }
+                Icon::Filter => self.map.filters = !self.map.filters,
+                Icon::Minus => self.zoom_at(middle, 1. / 1.2),
+                Icon::Plus => self.zoom_at(middle, 1.2),
+                Icon::Fit => self.map.fit = true,
+                Icon::Lens if self.finish() == Finish::Flat => self.say(l.t(
+                    "The lens needs the glass effect. Turn it on in Settings.",
+                    "Lupa wymaga efektu szkła. Włącz go w ustawieniach.",
+                )),
+                Icon::Lens => self.map.lens = !self.map.lens,
+                _ => {
+                    self.map.fit = true;
+                    let _ = self.req.send(Request::Refresh);
+                }
+            }
         }
+        if self.map.filters {
+            ui.interact(filter, Id::new("filters"), Sense::click_and_drag());
+            let mut at = filter.min + vec2(20., 30.);
+            for (on, name) in [
+                (&mut self.map.disks, l.t("Storage only", "Tylko nośniki")),
+                (
+                    &mut self.map.empty_hidden,
+                    l.t("Hide free ports", "Ukryj wolne porty"),
+                ),
+                (
+                    &mut self.map.internal,
+                    l.t("Show built-in devices", "Pokaż wbudowane"),
+                ),
+            ] {
+                if toggle(ui, at, on, name, pal) {
+                    self.map.fit = true
+                }
+                at.y += 34.;
+            }
+        }
+        if let Some(pane) = self.inspector_rect(r) {
+            let id = Id::new("inspector-in");
+            if ctx
+                .data(|d| d.get_temp::<u64>(id.with("open")))
+                .unwrap_or_default()
+                + 1
+                < ctx.cumulative_frame_nr()
+            {
+                set_spring(
+                    &ctx,
+                    id,
+                    if ctx.cumulative_frame_nr() > 5 {
+                        60.
+                    } else {
+                        0.
+                    },
+                );
+            }
+            let frame = ctx.cumulative_frame_nr();
+            ctx.data_mut(|d| d.insert_temp(id.with("open"), frame));
+            let (off, _) = spring(&ctx, id, 0., self.motion(), 320., 27.);
+            let pane = pane.translate(vec2(off, 0.));
+            self.pour(&p, &[Blob::pane(pane, 32.)], 24., 1.);
+            ui.interact(pane, Id::new("inspector"), Sense::click_and_drag());
+            self.inspector(ui, pane.shrink2(vec2(32., 28.)));
+        }
+    }
+    /// A round lens at the pointer with its strength in a droplet.
+    pub fn lens(&self, ui: &Ui, r: Rect, busy: bool) {
+        let ctx = ui.ctx();
+        let id = Id::new("lens");
+        let last = ctx.data(|d| d.get_temp::<Pos2>(id)).unwrap_or(r.center());
+        let over = |m: &Pos2| r.contains(*m) && !busy && m.y > 76.;
+        let blocked =
+            |m: &Pos2| self.page == Page::Map && self.map_panes(r).iter().any(|g| g.contains(*m));
+        let target = ctx
+            .pointer_hover_pos()
+            .filter(|m| over(m) && !blocked(m))
+            .unwrap_or(last);
+        ctx.data_mut(|d| d.insert_temp(id, target));
+        let motion = self.motion();
+        let x = spring(ctx, id.with("x"), target.x, motion, 900., 46.);
+        let y = spring(ctx, id.with("y"), target.y, motion, 900., 46.);
+        let c = pos2(x.0, y.0);
+        // The droplet trails behind a moving lens.
+        let lag = vec2(x.1, y.1) * -0.012;
+        let lag = lag * (14. / lag.length().max(14.));
+        let small = c + vec2(66., 66.) + lag;
+        let blobs = [
+            Blob::lens(c, 74.),
+            Blob::pane(Rect::from_center_size(small, Vec2::splat(38.)), 19.),
+        ];
+        let look = Look {
+            level: 1,
+            ..self.look(26., 20.)
+        };
+        pour(
+            ui.painter(),
+            self.engine.as_ref(),
+            self.finish(),
+            &blobs,
+            &look,
+        );
+        centered(ui.painter(), small, "2×", 12., true, self.pal.ink);
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn nested_hubs_reserve_space_and_fold() {
-        let mut child = Hub::default();
-        for n in 0..5 {
-            child.ports.push(Port {
-                number: n,
+    fn columns_never_overlap() {
+        // Every port of a hub carries another hub, three levels deep.
+        fn tree(levels: usize, key: &str) -> Hub {
+            let ports = (1..=3)
+                .map(|number| {
+                    let key = format!("{key}.{number}");
+                    let hub = (levels > 0).then(|| tree(levels - 1, &key));
+                    Port {
+                        number,
+                        device: Some(usb_core::Device {
+                            hub,
+                            ..Default::default()
+                        }),
+                        key,
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            Hub {
+                ports,
+                ..Default::default()
+            }
+        }
+        let s = Snapshot {
+            roots: vec![tree(3, "a"), tree(1, "b")],
+            ..Default::default()
+        };
+        let map = MapState::default();
+        let rules = Rules {
+            map: &map,
+            expert: true,
+            targets: HashSet::new(),
+        };
+        let plan = Plan::new(&s, &rules);
+        assert_eq!(plan.rows.len(), s.ports().len());
+        let mut rows: Vec<_> = plan.rows.iter().map(|r| (r.pos.x, r.pos.y)).collect();
+        rows.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for w in rows.windows(2) {
+            assert!(w[0].0 != w[1].0 || w[1].1 - w[0].1 >= PITCH - 0.1, "{w:?}");
+        }
+    }
+    #[test]
+    fn free_sockets_collapse_except_the_suggested_one() {
+        let ports = (1..=6)
+            .map(|number| Port {
+                number,
+                key: number.to_string(),
                 ..Default::default()
             })
-        }
-        let hub = Port {
-            key: "hub".into(),
-            device: Some(Device {
-                hub: Some(child),
-                ..Default::default()
-            }),
+            .collect();
+        let hub = Hub {
+            ports,
             ..Default::default()
         };
-        let root = Hub {
-            ports: vec![hub, Port::default()],
-            ..Default::default()
+        let map = MapState::default();
+        let mut rules = Rules {
+            map: &map,
+            expert: false,
+            targets: ["3"].into(),
         };
-        let snap = Snapshot {
-            roots: vec![root],
-            ..Default::default()
-        };
-        let mut m = MapState::default();
-        let tree = Layout::tree(&snap, &m, true);
-        assert_eq!(tree.rows.len(), 7);
-        assert!(tree.rows[6].pos.y > tree.rows[5].pos.y);
-        m.folded.insert("hub".into());
-        assert_eq!(Layout::tree(&snap, &m, true).rows.len(), 2);
+        let rows = |r: &Rules| r.rows(&hub).iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(rows(&rules), [2, 1, 3]);
+        rules.expert = true;
+        assert_eq!(rows(&rules), [1; 6]);
     }
 }
