@@ -1,18 +1,20 @@
 name: USBscape Linux and macOS
 on:
   push:
-    branches: [main, feature/usbscape]
+    branches: [main]
     paths: ["**/*.rs", "**/*.toml", "**/*.lock", "app/**", "packaging/**", ".github/workflows/ports.yml"]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ports-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   package:
-    if: github.event_name != 'pull_request' || github.head_ref != 'feature/usbscape' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -48,12 +50,12 @@ jobs:
       - name: Build and verify Linux executable
         if: runner.os == 'Linux'
         run: |
-          cargo +stable build -p usbscape --release --locked
+          cargo +stable build -p usbscape -p usbscape-cli --release --locked
           target/release/usbscape --self-test --demo
           timeout 60s xvfb-run -a target/release/usbscape --smoke-ui
           if test -d /sys/bus/usb/devices; then target/release/usbscape --self-test; fi
           mkdir -p dist/USBscape
-          cp target/release/usbscape README.md LICENSE app/assets/OFL.txt dist/USBscape/
+          cp target/release/usbscape target/release/usbscape-cli README.md LICENSE app/assets/OFL.txt dist/USBscape/
           cp -R docs dist/USBscape/
           tar -C dist -czf USBscape-Linux-x64.tar.gz USBscape
           sha256sum USBscape-Linux-x64.tar.gz > SHA256SUMS
@@ -62,14 +64,16 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
-          cargo +stable build -p usbscape --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          cargo +stable build -p usbscape -p usbscape-cli --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
           root=USBscape.app/Contents
           mkdir -p "$root/MacOS" "$root/Resources"
           cp packaging/Info.plist "$root/"
           cp README.md LICENSE app/assets/OFL.txt "$root/Resources/"
           cp -R docs "$root/Resources/"
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/usbscape -output "$root/MacOS/usbscape"
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/usbscape-cli -output "$root/MacOS/usbscape-cli"
           lipo "$root/MacOS/usbscape" -verify_arch arm64 x86_64
+          codesign --force --sign - "$root/MacOS/usbscape-cli"
           codesign --force --sign - USBscape.app
           codesign --verify --strict USBscape.app
           "$root/MacOS/usbscape" --self-test --demo

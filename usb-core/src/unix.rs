@@ -50,8 +50,13 @@ fn info(d: &DeviceInfo, blocks: &[Block]) -> Device {
             )
         })
         .collect();
+    let codes = d
+        .interfaces()
+        .map(|i| [i.class(), i.subclass(), i.protocol()])
+        .collect();
     let mut id = Identity {
         name,
+        codes,
         manufacturer: facts.manufacturer.clone(),
         class: format!("USB {:02X}", d.class()),
         instance: if facts.serial.is_empty() {
@@ -187,9 +192,16 @@ pub fn capture() -> Capture {
         }
         Err(e) => out.warnings.push(e.to_string()),
     }
-    out.native = roots.into_values().collect();
+    out.native = os::pair_buses(roots.into_values().collect());
     out.native.sort_by(|a, b| a.path.cmp(&b.path));
     out
+}
+/// Programs that keep a file or folder on the mounted volume open.
+pub fn holders(drive: &str) -> Vec<String> {
+    let mut names = os::holders(drive);
+    names.sort();
+    names.dedup();
+    names
 }
 pub fn details(port: &Port) -> Result<Details, u32> {
     port.device

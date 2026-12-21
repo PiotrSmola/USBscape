@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::Value;
-use std::{fs, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
 
 fn read(p: &Path, key: &str) -> String {
     fs::read_to_string(p.join(key))
@@ -24,6 +28,116 @@ pub(super) fn bus(b: &nusb::BusInfo) -> (String, u8, bool) {
         fast,
     )
 }
+/// `usb2-port3` -> 3
+fn port_number(name: &str) -> Option<u16> {
+    name.rsplit_once("-port")?.1.parse().ok()
+}
+/// A host has one bus per speed class. sysfs links the two halves of a socket
+/// as peers and describes soldered or unused ports.
+pub(super) fn pair_buses(hubs: Vec<Hub>) -> Vec<Hub> {
+    let mut meta = HashMap::new();
+    for entry in fs::read_dir("/sys/bus/usb/devices")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(bus) = name
+            .strip_prefix("usb")
+            .filter(|n| n.parse::<u16>().is_ok())
+        else {
+            continue;
+        };
+        let Ok(dir) = entry.path().canonicalize() else {
+            continue;
+        };
+        let fast = read(&dir, "speed").parse::<u32>().unwrap_or_default() > 480;
+        let host = dir.parent().unwrap_or(&dir).display().to_string();
+        let path = format!("{host}#{}", if fast { "ss" } else { "hs" });
+        let ports = fs::read_dir(dir.join(format!("{bus}-0:1.0")));
+        for port in ports.into_iter().flatten().flatten() {
+            let file = port.file_name();
+            let Some(n) = port_number(&file.to_string_lossy()) else {
+                continue;
+            };
+            let dir: PathBuf = port.path();
+            let peer = fs::read_link(dir.join("peer"))
+                .ok()
+                .and_then(|p| port_number(&p.file_name()?.to_string_lossy()));
+            meta.insert((path.clone(), n), (read(&dir, "connect_type"), peer));
+        }
+    }
+    merge(hubs, &meta)
+}
+type Ports = HashMap<(String, u16), (String, Option<u16>)>;
+fn merge(mut hubs: Vec<Hub>, meta: &Ports) -> Vec<Hub> {
+    for hub in &mut hubs {
+        for p in &mut hub.ports {
+            let kind = meta
+                .get(&(hub.path.clone(), p.number))
+                .map(|m| m.0.as_str());
+            p.internal = matches!(kind, Some("hardwired" | "not used"));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(mut hub) = hubs.pop() {
+        let sides = hub.path.rsplit_once('#');
+        let Some((host, side @ ("ss" | "hs"))) = sides else {
+            out.push(hub);
+            continue;
+        };
+        let twin = format!("{host}#{}", if side == "ss" { "hs" } else { "ss" });
+        let Some(i) = hubs.iter().position(|h| h.path == twin) else {
+            out.push(hub);
+            continue;
+        };
+        let mut fast = hubs.remove(i);
+        if hub.path.ends_with("#ss") {
+            std::mem::swap(&mut hub, &mut fast);
+        }
+        let mut rest = std::mem::take(&mut fast.ports);
+        let mut ports = Vec::new();
+        for slow in std::mem::take(&mut hub.ports) {
+            let peer = meta
+                .get(&(hub.path.clone(), slow.number))
+                .and_then(|m| m.1)
+                .and_then(|n| rest.iter().position(|p| p.number == n));
+            match peer {
+                Some(i) => match join(slow, rest.remove(i)) {
+                    Ok(p) => ports.push(p),
+                    Err(pair) => ports.extend([pair.0, pair.1]),
+                },
+                None => ports.push(slow),
+            }
+        }
+        ports.append(&mut rest);
+        out.push(Hub {
+            ports,
+            usb3: true,
+            ..hub
+        });
+    }
+    out
+}
+pub(super) fn holders(mount: &str) -> Vec<String> {
+    let on_drive = |p: PathBuf| fs::read_link(p).is_ok_and(|t| t.starts_with(mount));
+    let mut names = Vec::new();
+    for p in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let dir = p.path();
+        if !dir.join("fd").is_dir() {
+            continue;
+        }
+        let open = fs::read_dir(dir.join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|f| on_drive(f.path()));
+        if open || on_drive(dir.join("cwd")) {
+            names.push(read(&dir, "comm"))
+        }
+    }
+    names
+}
 pub(super) fn owner(d: &DeviceInfo) -> String {
     d.sysfs_path()
         .canonicalize()
@@ -43,6 +157,10 @@ pub(super) fn enrich(d: &DeviceInfo, dev: &mut Device, id: &mut Identity, facts:
     }
     if read(p, "speed") == "20000" {
         dev.speed = Speed::Dual;
+    }
+    // Newer kernels expose the BOS descriptor next to the others.
+    if let Ok(bos) = fs::read(p.join("bos_descriptors")) {
+        facts.max_speed = bos_speed(&bos);
     }
     facts.power_ma = read(p, "bMaxPower")
         .trim_end_matches("mA")
@@ -199,6 +317,42 @@ pub(super) fn eject(b: &Block) -> io::Result<()> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn peers_become_one_socket() {
+        use super::*;
+        let side = |name: &str, n| new_hub(format!("/pci#{name}"), name.into(), n, name == "ss");
+        let mut fast = side("ss", 2);
+        fast.ports[0].device = Some(Device {
+            vid: 7,
+            ..Default::default()
+        });
+        let mut meta = Ports::new();
+        meta.insert(("/pci#hs".into(), 3), ("hotplug".into(), Some(1)));
+        meta.insert(("/pci#hs".into(), 4), ("hardwired".into(), None));
+        let hubs = merge(vec![fast, side("hs", 4), side("other", 1)], &meta);
+        assert_eq!(hubs.len(), 2);
+        let h = hubs.iter().find(|h| h.path == "/pci#hs").unwrap();
+        assert_eq!(h.ports.len(), 5);
+        let p = &h.ports[2];
+        assert_eq!(
+            (p.key.as_str(), p.companion, p.usb3),
+            ("/pci#hs#3", Some(3), true)
+        );
+        assert_eq!(p.device.as_ref().unwrap().vid, 7);
+        assert!(h.ports[3].internal && !h.ports[0].usb3);
+    }
+    #[test]
+    fn finds_programs_using_a_folder() {
+        let dir = std::env::temp_dir().join(format!("usbscape-hold-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let f = std::fs::File::create(dir.join("busy")).unwrap();
+        let me = std::fs::read_to_string("/proc/self/comm").unwrap();
+        let names = super::holders(dir.to_str().unwrap());
+        assert!(names.iter().any(|n| n == me.trim()), "{names:?}");
+        drop(f);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn allow_external_mounts_only() {
         for p in ["/", "/boot", "/usr", "/home", "/mediafake/a"] {
