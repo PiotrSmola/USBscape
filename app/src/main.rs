@@ -832,7 +832,11 @@ impl App {
             }
             // Keep the GPU device for a moment so that reopening is instant.
             let msg = match gpu {
-                Some(_) => platform::wait(&self.inbox, Some(Duration::from_secs(30))),
+                Some(_) => {
+                    let since = self.closed.map_or(Duration::MAX, |t| t.elapsed());
+                    let left = Duration::from_secs(30).saturating_sub(since);
+                    platform::wait(&self.inbox, Some(left))
+                }
                 None => platform::wait(&self.inbox, None),
             };
             match msg {
