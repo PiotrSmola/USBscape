@@ -18,6 +18,7 @@ mod desktop {
     pub type Gpu = ();
     pub fn prepare() {}
     pub fn stop() {}
+    pub fn close() {}
     pub fn wake() {}
     pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
         match limit {

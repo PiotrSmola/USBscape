@@ -464,6 +464,16 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
     }
     pin(false);
 }
+/// The window library only queues the destruction of a window, and with no
+/// event loop running nobody would read that queue.
+pub fn close() {
+    let hwnd = VIEW.swap(0, Relaxed) as HWND;
+    unsafe {
+        if !hwnd.is_null() && IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+    }
+}
 pub fn accepts_toast() -> bool {
     let mut state = 0;
     // Quiet during games, presentations and full-screen video.

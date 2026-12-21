@@ -1199,6 +1199,7 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(Box::new(View(shared)))
             }),
         );
+        platform::close();
         let mut app = app.borrow_mut();
         // The window can also be destroyed by the system.
         if result.is_ok() && app.want == app.surface {
