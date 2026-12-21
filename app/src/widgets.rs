@@ -229,6 +229,41 @@ pub fn speed_bar(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette) {
     }
 }
 /// A text field that is only a line until it is used.
+/// A percentage. Arrow keys change it by 5.
+pub fn slider(ui: &mut Ui, id: &str, r: Rect, value: &mut u8, name: &str, pal: Palette) {
+    let track = r.with_max_x(r.right() - 52.);
+    let res = ui.interact(track, Id::new(id), Sense::click_and_drag());
+    let (from, to) = (track.left() + 15., track.right() - 15.);
+    if let Some(m) = res.interact_pointer_pos() {
+        *value = (((m.x - from) / (to - from)).clamp(0., 1.) * 100.).round() as u8;
+    }
+    if res.has_focus() {
+        let filter = EventFilter {
+            horizontal_arrows: true,
+            ..Default::default()
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(res.id, filter));
+        let by = |k| ui.input(|i| i.num_presses(k)) as i32 * 5;
+        let now = i32::from(*value) + by(Key::ArrowRight) - by(Key::ArrowLeft);
+        *value = now.clamp(0, 100) as u8;
+    }
+    let v = *value;
+    res.widget_info(|| WidgetInfo::slider(true, v.into(), name));
+    let p = ui.painter();
+    let c = pos2(from + (to - from) * f32::from(v) / 100., r.center().y);
+    let line = Rect::from_center_size(track.center(), vec2(track.width(), 6.));
+    p.rect_filled(line, 3, pal.line);
+    p.rect_filled(line.with_max_x(c.x), 3, pal.brand);
+    let knob = Rect::from_center_size(c, vec2(30., 22.));
+    let shade = Color32::from_black_alpha(46);
+    p.rect_filled(knob.translate(vec2(0., 1.5)), 11, shade);
+    p.rect_filled(knob, 11, Color32::WHITE);
+    let ring = if res.has_focus() { pal.brand } else { shade };
+    let ring = Stroke::new(1.2_f32, ring);
+    p.rect_stroke(knob, 11, ring, StrokeKind::Inside);
+    let at = pos2(r.right(), c.y);
+    right(p, at, &format!("{v}%"), 13.5, true, pal.ink);
+}
 /// `id` is fixed, so the field keeps its focus when the page around it changes.
 pub fn field(
     ui: &mut Ui,

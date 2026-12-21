@@ -7,13 +7,10 @@ impl App {
     fn backdrop(&mut self, ui: &mut Ui) -> Place {
         let r = ui.max_rect();
         let p = ui.painter();
-        match self.behind {
-            Some(id) => {
-                let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-                p.image(id, r, uv, Color32::WHITE);
-            }
-            None if self.demo => waves(p, r),
-            None => {
+        if !self.desktop(ui, r) {
+            if self.demo {
+                waves(p, r)
+            } else {
                 p.rect_filled(r, 0, self.pal.paper);
             }
         }
@@ -53,9 +50,9 @@ impl App {
         };
         let now = Rect::from_min_max(seed.min.lerp(pane.min, t), seed.max.lerp(pane.max, t));
         let mut blobs = vec![Blob::pane(now, 34.)];
-        if self.pinned {
+        if self.pinned && self.shone.is_none() {
             // The picture behind is from before, so let little of it through.
-            blobs[0].tint = 0.95
+            blobs[0].tint = 4.
         }
         // Without glass the drop would only be a dark blot over the icon.
         let drop = !self.pinned && self.finish() != Finish::Flat;
@@ -68,7 +65,7 @@ impl App {
                 pos2(i.center().x + 15., y[0].max(y[1])),
             );
             let clear = |b: Blob| Blob {
-                tint: 0.1,
+                tint: 0.15,
                 blur: 0.1,
                 ..b
             };
@@ -242,7 +239,7 @@ impl App {
             self.act(Action::Map)
         }
         if let Some(n) = self.panel_notice(ui, pane) {
-            self.pour(ui.painter(), &[Blob::pane(n, 20.).tint(0.92)], 12., 1.);
+            self.pour(ui.painter(), &[Blob::pane(n, 20.).tint(3.5)], 12., 1.);
             let text = self
                 .notice
                 .as_ref()

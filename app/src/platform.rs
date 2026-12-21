@@ -18,6 +18,11 @@ mod desktop {
     pub type Gpu = ();
     pub fn prepare() {}
     pub fn stop() {}
+    pub fn close() {}
+    pub fn live(_: bool, _: bool, _: &Mail) {}
+    pub fn latest() -> Option<crate::glass::Shot> {
+        None
+    }
     pub fn wake() {}
     pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
         match limit {

@@ -75,7 +75,7 @@ struct Place {
     icon: Option<Rect>,
     /// What was on the screen behind the window.
     #[cfg_attr(unix, allow(dead_code))]
-    behind: Option<egui::ColorImage>,
+    behind: Option<glass::Shot>,
 }
 struct MapState {
     zoom: f32,
@@ -210,7 +210,11 @@ struct App {
     surface: Option<Surface>,
     want: Option<Surface>,
     place: Option<Place>,
-    behind: Option<egui::TextureId>,
+    behind: Option<glass::Backdrop>,
+    /// Whether the desktop is being followed, and calmly.
+    live: Option<bool>,
+    /// When it first showed through.
+    shone: Option<Instant>,
     window_size: Option<Vec2>,
     pinned: bool,
     quit: bool,
@@ -271,6 +275,8 @@ impl App {
             want: Some(Surface::Window),
             place: None,
             behind: None,
+            live: None,
+            shone: None,
             window_size: None,
             pinned: false,
             quit: false,
@@ -849,7 +855,7 @@ impl App {
             .engine
             .as_ref()
             .zip(self.place.as_ref().and_then(|p| p.behind.as_ref()))
-            .map(|(e, image)| e.upload(image));
+            .map(|(e, shot)| e.backdrop(None, shot));
         self.effects = platform::effects();
         self.surface = Some(surface);
         self.map.pulse = Instant::now();
@@ -872,11 +878,33 @@ impl App {
         }
         self.engine = None;
         self.behind = None;
+        self.live = None;
+        self.shone = None;
         self.place = None;
         self.surface = None;
         self.pinned = false;
         self.bench.consent = None;
         self.closed = Some(Instant::now());
+    }
+    /// Keep the picture of the desktop under the glass up to date.
+    fn follow(&mut self) {
+        let through = self.surface != Some(Surface::Window) || self.settings.clarity > 0;
+        let on = through && self.finish() != Finish::Flat;
+        let want = on.then_some(self.finish() == Finish::Matte);
+        if self.live != want {
+            self.live = want;
+            platform::live(on, want == Some(true), &self.mail);
+            if !on && self.surface == Some(Surface::Window) {
+                self.behind = None;
+                self.shone = None;
+            }
+        }
+        if let Some(shot) = platform::latest().filter(|_| on)
+            && let Some(e) = &self.engine
+        {
+            self.behind = Some(e.backdrop(self.behind.take(), &shot));
+            self.shone.get_or_insert_with(Instant::now);
+        }
     }
     fn frame(&mut self, ctx: &Context) {
         while let Ok(m) = self.inbox.try_recv() {
@@ -925,10 +953,16 @@ impl App {
             }
             self.focused |= focus;
         }
-        ctx.set_theme(match self.settings.theme {
-            Theme::System => egui::ThemePreference::System,
-            Theme::Dark => egui::ThemePreference::Dark,
-            Theme::Light => egui::ThemePreference::Light,
+        self.follow();
+        // Glass over a dark desktop is dark, whatever the rest of the system does.
+        let over = self.behind.as_ref().map(|b| b.luma);
+        let over = over.filter(|_| self.surface != Some(Surface::Window));
+        ctx.set_theme(match (&self.settings.theme, over) {
+            (Theme::System, Some(luma)) if luma < 0.45 => egui::ThemePreference::Dark,
+            (Theme::System, Some(_)) => egui::ThemePreference::Light,
+            (Theme::System, None) => egui::ThemePreference::System,
+            (Theme::Dark, _) => egui::ThemePreference::Dark,
+            (Theme::Light, _) => egui::ThemePreference::Light,
         });
         let pal = Palette::new(ctx.style().visuals.dark_mode);
         if pal.paper != self.pal.paper || ctx.cumulative_frame_nr() == 0 {
@@ -942,11 +976,16 @@ impl App {
                 Some(Surface::Toast) => self.toast_view(ui),
                 _ => self.window(ui),
             });
-        self.commit();
+        // While a slider is dragged there is nothing worth saving yet.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.commit()
+        }
     }
     fn escape(&mut self) {
         if self.bench.consent.is_some() {
             self.bench.consent = None
+        } else if self.greeting() {
+            self.settings.welcomed = true
         } else if self.surface != Some(Surface::Window) {
             self.want = None
         } else if self.map.lens || self.map.filters {
@@ -1145,6 +1184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             app.want = Some(Surface::Toast)
         }
+        app.settings.welcomed = !arg("--welcome");
         app.saved = app.settings.clone();
     }
     let done = run(Rc::new(RefCell::new(app)));
@@ -1199,6 +1239,7 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(Box::new(View(shared)))
             }),
         );
+        platform::close();
         let mut app = app.borrow_mut();
         // The window can also be destroyed by the system.
         if result.is_ok() && app.want == app.surface {

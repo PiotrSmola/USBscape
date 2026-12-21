@@ -3,6 +3,17 @@ use crate::{theme::*, widgets::*, *};
 use egui::*;
 
 impl App {
+    /// What the desktop behind the window costs.
+    pub fn clarity_note(&self, p: &Painter, at: Pos2, w: f32) -> f32 {
+        if !cfg!(windows) && !self.demo {
+            return 0.;
+        }
+        let s = self.lang.t(
+            "Above 0% the desktop shines through, and recordings and screen sharing do not show the window. Print Screen does.",
+            "Powyżej 0% przez okno widać pulpit, ale nagrania i udostępniany ekran go nie pokażą. Print Screen działa.",
+        );
+        para(p, at, s, 12.5, false, w, self.pal.sub)
+    }
     pub fn settings_view(&mut self, ui: &mut Ui, r: Rect) {
         let (l, pal) = (self.lang, self.pal);
         let width = (r.width() - 48.).min(860.);
@@ -70,6 +81,17 @@ impl App {
                 };
                 right(&p, pos2(r.right() - 4., at.y), now, 12., false, pal.sub);
             }
+            let at = line(&mut y, l.t("Transparency", "Przezroczystość"));
+            let area = rect(at.x, at.y - 14., (r.right() - at.x).min(330.), 28.);
+            slider(
+                ui,
+                "clarity",
+                area,
+                &mut self.settings.clarity,
+                l.t("Transparency", "Przezroczystość"),
+                pal,
+            );
+            y += self.clarity_note(&p, pos2(at.x, at.y + 18.), r.right() - at.x) + 2.;
             let at = line(&mut y, l.t("Motion", "Ruch"));
             let s = l.t("Animate changes on the map", "Animuj zmiany na mapie");
             toggle(ui, at, &mut self.settings.motion, s, pal);

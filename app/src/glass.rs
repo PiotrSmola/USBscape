@@ -9,6 +9,9 @@ const SHAPES: usize = 6;
 /// Blur works on a quarter of the resolution.
 const SCALE: u32 = 4;
 const PASSES: [f32; 5] = [1., 0.5, 1.5, 2.5, 3.5];
+/// Clear glass keeps shapes behind it readable, a whole window needs more calm.
+pub const LIGHT: usize = 3;
+pub const HEAVY: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finish {
@@ -19,12 +22,36 @@ pub enum Finish {
     /// Solid panels, for software rendering and disabled transparency.
     Flat,
 }
+/// A piece of the desktop, in pixels of the whole screen.
+#[derive(Clone)]
+pub struct Shot {
+    pub origin: [i32; 2],
+    pub image: ColorImage,
+}
+/// The desktop under the window, ready to be drawn.
+pub struct Backdrop {
+    pub id: TextureId,
+    texture: wgpu::Texture,
+    pub origin: [i32; 2],
+    /// Mean brightness, 0 to 1.
+    pub luma: f32,
+}
+impl Backdrop {
+    pub fn size(&self) -> [u32; 2] {
+        [self.texture.width(), self.texture.height()]
+    }
+}
+pub fn brightness(c: Color32) -> f32 {
+    let [r, g, b, _] = c.to_array().map(|v| f32::from(v) / 255.);
+    0.299 * r + 0.587 * g + 0.114 * b
+}
 /// One rounded shape. Shapes in the same draw flow into each other.
 #[derive(Clone, Copy)]
 pub struct Blob {
     pub rect: Rect,
     pub radius: f32,
     pub zoom: f32,
+    /// 1 is the usual amount for the background, see `Look::least`.
     pub tint: f32,
     pub blur: f32,
 }
@@ -35,7 +62,7 @@ impl Blob {
             rect,
             radius,
             zoom: 1.,
-            tint: 0.76,
+            tint: 1.,
             blur: 1.,
         }
     }
@@ -61,6 +88,9 @@ pub struct Look {
     pub rim: f32,
     /// Which scene to sample: 0 is below all glass, 1 includes it.
     pub level: usize,
+    /// Least amount of tint, and the brightness that text on it needs.
+    pub least: f32,
+    pub goal: f32,
     /// No shadow from this height down, for a panel above the taskbar.
     pub floor: f32,
 }
@@ -80,13 +110,15 @@ struct Scene {
     full: wgpu::TextureView,
     small: [wgpu::TextureView; 2],
     binds: Vec<wgpu::BindGroup>,
+    /// How many blur passes the latest capture used.
+    passes: usize,
 }
 pub struct Engine {
     state: RenderState,
     draw: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
-    scenes: [Option<Scene>; 2],
+    scenes: [Option<Scene>; 3],
 }
 struct Draw {
     pipeline: wgpu::RenderPipeline,
@@ -195,41 +227,65 @@ impl Engine {
             blur: pipeline(state, "blur", include_str!("blur.wgsl"), false),
             state: state.clone(),
             sampler,
-            scenes: [None, None],
+            scenes: [None, None, None],
         }
     }
     pub fn state(&self) -> &RenderState {
         &self.state
     }
-    /// Make a picture usable in shapes of this very frame.
-    pub fn upload(&self, image: &ColorImage) -> TextureId {
+    /// Make a picture usable in shapes of this very frame. The texture of the
+    /// previous picture is reused, since this can run many times a second.
+    pub fn backdrop(&self, old: Option<Backdrop>, shot: &Shot) -> Backdrop {
+        let (state, image) = (&self.state, &shot.image);
         let size = wgpu::Extent3d {
             width: image.width() as u32,
             height: image.height() as u32,
             depth_or_array_layers: 1,
         };
-        let device = &self.state.device;
-        let texture = device.create_texture_with_data(
-            &self.state.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("backdrop"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            Default::default(),
+        let step = (image.pixels.len() / 4000).max(1);
+        let some = || image.pixels.iter().step_by(step);
+        let luma = some().map(|c| brightness(*c)).sum::<f32>() / some().count().max(1) as f32;
+        let fits = |b: &Backdrop| b.size() == [size.width, size.height];
+        let mut b = match old {
+            Some(b) if fits(&b) => b,
+            old => {
+                let texture = state.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("backdrop"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&Default::default());
+                let filter = wgpu::FilterMode::Linear;
+                let mut renderer = state.renderer.write();
+                if let Some(old) = old {
+                    renderer.free_texture(&old.id)
+                }
+                Backdrop {
+                    id: renderer.register_native_texture(&state.device, &view, filter),
+                    texture,
+                    origin: shot.origin,
+                    luma,
+                }
+            }
+        };
+        state.queue.write_texture(
+            b.texture.as_image_copy(),
             bytemuck::cast_slice(&image.pixels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 4),
+                rows_per_image: None,
+            },
+            size,
         );
-        let view = texture.create_view(&Default::default());
-        let filter = wgpu::FilterMode::Linear;
-        self.state
-            .renderer
-            .write()
-            .register_native_texture(device, &view, filter)
+        b.origin = shot.origin;
+        b.luma = luma;
+        b
     }
     /// A software adapter spends CPU time on every pixel.
     pub fn software(&self) -> bool {
@@ -309,6 +365,7 @@ impl Engine {
             full,
             small: small_views,
             binds,
+            passes: LIGHT,
         }
     }
     /// Snapshot what has been painted so far in this frame. Only shapes that can
@@ -317,7 +374,7 @@ impl Engine {
         &mut self,
         ctx: &Context,
         layers: &[LayerId],
-        level: usize,
+        (level, passes): (usize, usize),
         regions: &[Rect],
         clear: Color32,
     ) {
@@ -328,9 +385,11 @@ impl Engine {
         if self.scenes[level].as_ref().is_none_or(|s| s.size != size) {
             self.scenes[level] = Some(self.scene(size));
         }
-        let Some(scene) = &self.scenes[level] else {
+        let Some(scene) = &mut self.scenes[level] else {
             return;
         };
+        scene.passes = passes;
+        let scene = &*scene;
         let near: Vec<_> = regions.iter().map(|r| r.expand(64.)).collect();
         let shapes = ctx.graphics(|g| {
             layers
@@ -369,7 +428,7 @@ impl Engine {
             px(hull.bottom() + 8., small[1]),
         );
         if x2 > x && y2 > y {
-            for (i, bind) in scene.binds.iter().enumerate() {
+            for (i, bind) in scene.binds.iter().take(passes).enumerate() {
                 let mut pass = target(&mut encoder, &scene.small[i % 2], wgpu::Color::BLACK);
                 pass.set_scissor_rect(x, y, x2 - x, y2 - y);
                 pass.set_pipeline(&self.blur);
@@ -400,7 +459,7 @@ impl Engine {
             tint: [0., 0., 0., look.rim],
             rects: [[0.; 4]; SHAPES],
             opts: [[0., 1., 0., 0.]; SHAPES],
-            more: [look.floor, 0., 0., 0.],
+            more: [look.floor, look.least, look.goal, 0.],
         };
         for (out, v) in data.tint.iter_mut().zip(&look.tint.to_array()[..3]) {
             *out = f32::from(*v) / 255.;
@@ -415,7 +474,7 @@ impl Engine {
         let params = self.bind(
             &self.draw,
             bytemuck::bytes_of(&data),
-            &[&scene.full, &scene.small[(PASSES.len() - 1) % 2]],
+            &[&scene.full, &scene.small[(scene.passes - 1) % 2]],
         );
         let hull = hull.expand(if look.shadow > 0. { 76. } else { 14. });
         p.with_clip_rect(hull.intersect(p.clip_rect()))
