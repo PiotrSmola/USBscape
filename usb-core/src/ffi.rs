@@ -1,0 +1,636 @@
+//! All unsafe USB calls are confined here. No code on the GUI thread opens a hub.
+use super::*;
+use std::{
+    collections::HashMap,
+    io,
+    mem::zeroed,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
+    sync::mpsc::Sender,
+};
+use windows_sys::{
+    Win32::{
+        Devices::{DeviceAndDriverInstallation::*, Properties::*, Usb::*},
+        Foundation::*,
+        Storage::FileSystem::*,
+        System::{
+            IO::*, Ioctl::*, SystemInformation::GetSystemWindowsDirectoryW, Threading::CreateEventW,
+        },
+    },
+    core::GUID,
+};
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn string(s: &[u16]) -> String {
+    String::from_utf16_lossy(s.split(|c| *c == 0).next().unwrap_or_default())
+}
+fn code() -> u32 {
+    unsafe { GetLastError() }
+}
+struct Handle(OwnedHandle);
+impl Handle {
+    fn open(path: &str, access: u32) -> Result<Self, u32> {
+        // SAFETY: NUL-terminated path, non-inheritable handle, ownership transferred once.
+        unsafe {
+            let h = CreateFileW(
+                wide(path).as_ptr(),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                null_mut(),
+            );
+            if h == INVALID_HANDLE_VALUE {
+                Err(code())
+            } else {
+                Ok(Self(OwnedHandle::from_raw_handle(h)))
+            }
+        }
+    }
+    fn hub(path: &str) -> Result<Self, u32> {
+        Self::open(path, GENERIC_WRITE).or_else(|_| Self::open(path, 0))
+    }
+    fn ioctl(&self, op: u32, mut buf: Vec<u8>) -> Result<Vec<u8>, u32> {
+        // SAFETY: The buffer, OVERLAPPED and event stay alive until completion,
+        // including after cancellation. No other request uses this event.
+        unsafe {
+            let h = self.0.as_raw_handle();
+            let e = CreateEventW(null(), 1, 0, null());
+            if e.is_null() {
+                return Err(code());
+            }
+            let event = OwnedHandle::from_raw_handle(e);
+            let mut ov = OVERLAPPED {
+                hEvent: event.as_raw_handle(),
+                ..zeroed()
+            };
+            let mut n = 0;
+            let len = buf.len() as u32;
+            let p = buf.as_mut_ptr().cast::<std::ffi::c_void>();
+            let (input, input_len) = if op == IOCTL_STORAGE_GET_DEVICE_NUMBER {
+                (null(), 0)
+            } else {
+                (p.cast_const(), len)
+            };
+            if DeviceIoControl(h, op, input, input_len, p, len, &mut n, &mut ov) == 0 {
+                let err = code();
+                if err != ERROR_IO_PENDING {
+                    return Err(err);
+                }
+                if GetOverlappedResultEx(h, &ov, &mut n, 2000, 0) == 0 {
+                    let err = code();
+                    CancelIoEx(h, &ov);
+                    GetOverlappedResult(h, &ov, &mut n, 1);
+                    return Err(err);
+                }
+            }
+            buf.truncate(n as usize);
+            Ok(buf)
+        }
+    }
+    fn query(&self, op: u32, port: u16, len: usize) -> Result<Vec<u8>, u32> {
+        let mut b = vec![0; len];
+        b[0..4].copy_from_slice(&u32::from(port).to_le_bytes());
+        if op == IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2 {
+            b[4..8].copy_from_slice(&16u32.to_le_bytes());
+            b[8] = 4;
+        }
+        self.ioctl(op, b)
+    }
+    fn name(&self, op: u32, port: u16) -> Result<String, u32> {
+        let at = if op == IOCTL_USB_GET_ROOT_HUB_NAME {
+            4
+        } else {
+            8
+        };
+        let b = self.query(op, port, 8192)?;
+        let name = wide_string(b.get(at..).ok_or(ERROR_INVALID_DATA)?);
+        if name.is_empty() {
+            Err(ERROR_INVALID_DATA)
+        } else {
+            Ok(name)
+        }
+    }
+}
+
+// SetupAPI returns a variable length, DWORD-aligned detail record.
+fn interfaces(guid: &GUID) -> Result<Vec<(u32, String)>, u32> {
+    unsafe {
+        let set = SetupDiGetClassDevsW(
+            guid,
+            null(),
+            null_mut(),
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        );
+        if set == -1 {
+            return Err(code());
+        }
+        let mut out = Vec::new();
+        for index in 0..4096 {
+            let mut interface = SP_DEVICE_INTERFACE_DATA {
+                cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as _,
+                ..zeroed()
+            };
+            if SetupDiEnumDeviceInterfaces(set, null(), guid, index, &mut interface) == 0 {
+                break;
+            }
+            let mut info = SP_DEVINFO_DATA {
+                cbSize: size_of::<SP_DEVINFO_DATA>() as _,
+                ..zeroed()
+            };
+            let mut buf = vec![0u32; 8192];
+            let detail = buf.as_mut_ptr().cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+            (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            if SetupDiGetDeviceInterfaceDetailW(
+                set,
+                &interface,
+                detail,
+                (buf.len() * 4) as _,
+                null_mut(),
+                &mut info,
+            ) != 0
+            {
+                let bytes = std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 4);
+                out.push((info.DevInst, wide_string(&bytes[4..])));
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+        Ok(out)
+    }
+}
+fn property(dev: u32, key: DEVPROPKEY) -> String {
+    let mut buffer = [0u16; 4096];
+    let mut n = size_of_val(&buffer) as u32;
+    let mut kind = 0;
+    if unsafe {
+        CM_Get_DevNode_PropertyW(dev, &key, &mut kind, buffer.as_mut_ptr().cast(), &mut n, 0)
+    } == CR_SUCCESS
+    {
+        string(&buffer)
+    } else {
+        String::new()
+    }
+}
+fn instance(dev: u32) -> String {
+    let mut b = [0u16; 512];
+    unsafe {
+        CM_Get_Device_IDW(dev, b.as_mut_ptr(), b.len() as _, 0);
+    }
+    string(&b)
+}
+fn friendly(dev: u32) -> String {
+    [
+        DEVPKEY_Device_BusReportedDeviceDesc,
+        DEVPKEY_Device_FriendlyName,
+        DEVPKEY_Device_DeviceDesc,
+    ]
+    .into_iter()
+    .map(|key| property(dev, key))
+    .find(|s| !s.is_empty())
+    .unwrap_or_default()
+}
+fn devnodes() -> HashMap<String, u32> {
+    let mut by_key = HashMap::new();
+    let filter = wide("USB");
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    unsafe {
+        let mut n = 0;
+        if CM_Get_Device_ID_List_SizeW(&mut n, filter.as_ptr(), flags) != CR_SUCCESS {
+            return by_key;
+        }
+        let mut ids = vec![0u16; n as usize + 1024];
+        if CM_Get_Device_ID_ListW(filter.as_ptr(), ids.as_mut_ptr(), ids.len() as _, flags)
+            != CR_SUCCESS
+        {
+            return by_key;
+        }
+        for id in ids.split(|c| *c == 0).take_while(|s| !s.is_empty()) {
+            // Slice points inside the multistring, use an owned terminator as well.
+            let mut terminated = id.to_vec();
+            terminated.push(0);
+            let mut dev = 0;
+            if CM_Locate_DevNodeW(&mut dev, terminated.as_ptr(), 0) == CR_SUCCESS {
+                let key = property(dev, DEVPKEY_Device_Driver);
+                if !key.is_empty() {
+                    by_key.insert(key.to_ascii_uppercase(), dev);
+                }
+            }
+        }
+    }
+    by_key
+}
+fn number(path: &str) -> Option<u32> {
+    let b = Handle::open(path, 0)
+        .ok()?
+        .query(IOCTL_STORAGE_GET_DEVICE_NUMBER, 0, 12)
+        .ok()?;
+    if dword(&b, 0)? != FILE_DEVICE_DISK {
+        return None;
+    }
+    dword(&b, 4).filter(|v| *v != u32::MAX)
+}
+pub fn volume_info(drive: &str) -> io::Result<Volume> {
+    if drive.len() != 2 || !drive.as_bytes()[0].is_ascii_uppercase() || !drive.ends_with(':') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let root = wide(&format!("{drive}\\"));
+    let p = root.as_ptr();
+    let mut windows = [0u16; 512];
+    let (mut fs, mut label, mut guid) = ([0u16; 64], [0u16; 261], [0u16; 128]);
+    let (mut total, mut free, mut sector, mut serial) = (0, 0, 0, 0);
+    let disk = number(&format!(r"\\.\{drive}")).ok_or(io::ErrorKind::NotFound)?;
+    unsafe {
+        if GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as _) == 0
+            || GetVolumeNameForVolumeMountPointW(p, guid.as_mut_ptr(), guid.len() as _) == 0
+            || GetVolumeInformationW(
+                p,
+                label.as_mut_ptr(),
+                label.len() as _,
+                &mut serial,
+                null_mut(),
+                null_mut(),
+                fs.as_mut_ptr(),
+                fs.len() as _,
+            ) == 0
+            || GetDiskFreeSpaceW(p, null_mut(), &mut sector, null_mut(), null_mut()) == 0
+            || GetDiskFreeSpaceExW(p, &mut free, &mut total, null_mut()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // A drive can have 512-byte logical sectors and 4 KiB physical sectors.
+    // Request alignment on the volume; use the filesystem result as a fallback.
+    if let Ok(handle) = Handle::open(&format!(r"\\.\{drive}"), 0)
+        && let Ok(b) = handle.query(
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            StorageAccessAlignmentProperty as u16,
+            size_of::<STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR>(),
+        )
+    {
+        sector = sector
+            .max(dword(&b, 16).unwrap_or_default())
+            .max(dword(&b, 20).unwrap_or_default());
+    }
+    let system = string(&windows).to_ascii_uppercase().starts_with(drive);
+    Ok(Volume {
+        drive: drive.to_owned(),
+        guid: string(&guid),
+        fs: string(&fs),
+        label: string(&label),
+        disk,
+        serial,
+        total,
+        free,
+        sector,
+        system,
+    })
+}
+struct Inventory {
+    nodes: HashMap<String, u32>,
+    disks: HashMap<u32, u32>,
+    volumes: Vec<Volume>,
+}
+impl Inventory {
+    fn load() -> Self {
+        let nodes = devnodes();
+        let mut disks = HashMap::new();
+        for (dev, path) in interfaces(&GUID_DEVINTERFACE_DISK).unwrap_or_default() {
+            let mut parent = dev;
+            for _ in 0..16 {
+                if instance(parent).starts_with("USB\\") {
+                    if let Some(num) = number(&path) {
+                        disks.insert(dev, num);
+                    }
+                    break;
+                }
+                if unsafe { CM_Get_Parent(&mut parent, parent, 0) } != CR_SUCCESS {
+                    break;
+                }
+            }
+        }
+        let mut volumes = Vec::new();
+        if !disks.is_empty() {
+            let mask = unsafe { GetLogicalDrives() };
+            for (i, c) in ('A'..='Z').enumerate() {
+                if mask & (1 << i) == 0
+                    || !matches!(
+                        unsafe { GetDriveTypeW(wide(&format!("{c}:\\")).as_ptr()) },
+                        2 | 3
+                    )
+                {
+                    continue;
+                }
+                if let Some(n) = number(&format!(r"\\.\{c}:"))
+                    && disks.values().any(|d| *d == n)
+                    && let Ok(v) = volume_info(&format!("{c}:"))
+                {
+                    volumes.push(v)
+                }
+            }
+        }
+        Self {
+            nodes,
+            disks,
+            volumes,
+        }
+    }
+    fn identity(&self, driver: &str, hub: bool) -> Identity {
+        let Some(&dev) = self.nodes.get(&driver.to_ascii_uppercase()) else {
+            return Identity::default();
+        };
+        let mut problem = 0;
+        unsafe {
+            CM_Get_DevNode_Status(&mut 0, &mut problem, dev, 0);
+        }
+        let mut id = Identity {
+            instance: instance(dev),
+            name: friendly(dev),
+            problem,
+            manufacturer: property(dev, DEVPKEY_Device_Manufacturer),
+            class: property(dev, DEVPKEY_Device_Class),
+            service: property(dev, DEVPKEY_Device_Service),
+            driver: property(dev, DEVPKEY_Device_DriverVersion),
+            ..Default::default()
+        };
+        if hub {
+            return id;
+        }
+        let mut work = vec![dev];
+        let mut seen = HashSet::new();
+        while let Some(node) = work.pop() {
+            if !seen.insert(node) || seen.len() > 128 {
+                break;
+            }
+            if let Some(&n) = self.disks.get(&node) {
+                id.disks.push(n);
+                id.volumes
+                    .extend(self.volumes.iter().filter(|v| v.disk == n).cloned());
+            }
+            if node != dev {
+                let name = property(node, DEVPKEY_Device_FriendlyName);
+                let name = if name.is_empty() {
+                    friendly(node)
+                } else {
+                    name
+                };
+                id.interfaces
+                    .push(format!("{} · {name}", property(node, DEVPKEY_Device_Class)));
+                if self.disks.contains_key(&node) && !name.is_empty() {
+                    id.name = name
+                }
+            }
+            let mut child = 0;
+            unsafe {
+                if CM_Get_Child(&mut child, node, 0) == CR_SUCCESS {
+                    for _ in 0..128 {
+                        work.push(child);
+                        if CM_Get_Sibling(&mut child, child, 0) != CR_SUCCESS {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        id
+    }
+    fn scan(&self, hub: &mut RawHub, depth: u8) -> Result<(), u32> {
+        if depth > 7 {
+            return Err(ERROR_INVALID_DATA);
+        }
+        let h = Handle::hub(&hub.path)?;
+        hub.info = h.query(
+            IOCTL_USB_GET_NODE_INFORMATION,
+            0,
+            size_of::<USB_NODE_INFORMATION>(),
+        )?;
+        hub.extended = h
+            .query(
+                IOCTL_USB_GET_HUB_INFORMATION_EX,
+                0,
+                size_of::<USB_HUB_INFORMATION_EX>(),
+            )
+            .unwrap_or_default();
+        let n = word(&hub.extended, 4)
+            .filter(|x| *x != 0)
+            .unwrap_or(u16::from(*hub.info.get(6).ok_or(ERROR_INVALID_DATA)?));
+        if n > 255 || n == 0 {
+            return Err(ERROR_INVALID_DATA);
+        }
+        for number in 1..=n {
+            let mut raw = RawPort {
+                number,
+                ..Default::default()
+            };
+            match h.query(IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, number, 4096) {
+                Ok(b) => raw.connection = b,
+                Err(e) => {
+                    raw.error = Some(e);
+                    hub.ports.push(raw);
+                    continue;
+                }
+            }
+            raw.v2 = h
+                .query(IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2, number, 16)
+                .unwrap_or_default();
+            raw.connector = h
+                .query(IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES, number, 4096)
+                .unwrap_or_default();
+            if dword(&raw.connection, 31).is_some_and(|s| s != 0) {
+                let child = raw.connection.get(24) == Some(&1);
+                if let Ok(driver) = h.name(IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME, number) {
+                    raw.id = self.identity(&driver, child);
+                }
+                if child {
+                    let mut sub = RawHub {
+                        name: raw.id.name.clone(),
+                        location: format!("{}#USB({number})", hub.location),
+                        ..Default::default()
+                    };
+                    sub.error = h
+                        .name(IOCTL_USB_GET_NODE_CONNECTION_NAME, number)
+                        .and_then(|name| {
+                            sub.path = format!(r"\\.\{name}");
+                            self.scan(&mut sub, depth + 1)
+                        })
+                        .err();
+                    raw.child = Some(sub);
+                }
+            }
+            hub.ports.push(raw);
+        }
+        Ok(())
+    }
+}
+pub fn capture() -> Capture {
+    let mut output = Capture::default();
+    let inv = Inventory::load();
+    let list = match interfaces(&GUID_DEVINTERFACE_USB_HOST_CONTROLLER) {
+        Ok(v) => v,
+        Err(e) => {
+            output.warnings.push(format!("SetupAPI {e}"));
+            return output;
+        }
+    };
+    for (dev, path) in list {
+        let mut location = property(dev, DEVPKEY_Device_LocationPaths);
+        if location.is_empty() {
+            location = instance(dev)
+        }
+        let mut root = RawHub {
+            name: friendly(dev),
+            location: format!("{location}#USBROOT(0)"),
+            ..Default::default()
+        };
+        root.error = Handle::hub(&path)
+            .and_then(|h| h.name(IOCTL_USB_GET_ROOT_HUB_NAME, 0))
+            .and_then(|name| {
+                root.path = format!(r"\\.\{name}");
+                inv.scan(&mut root, 0)
+            })
+            .err();
+        output.roots.push(root);
+    }
+    output
+}
+pub fn details(port: &Port) -> Result<Details, u32> {
+    let dev = port.device.as_ref().ok_or(ERROR_NOT_FOUND)?;
+    let handle = Handle::hub(&port.hub_path)?;
+    let get = |kind: u8, index: u8, lang: u16, n: u16| {
+        let mut b = vec![0; 12 + n as usize];
+        b[..2].copy_from_slice(&port.number.to_le_bytes());
+        b[4..8].copy_from_slice(&[0x80, 6, index, kind]);
+        b[8..10].copy_from_slice(&lang.to_le_bytes());
+        b[10..12].copy_from_slice(&n.to_le_bytes());
+        let reply = handle.ioctl(IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION, b)?;
+        reply.get(12..).map(Vec::from).ok_or(ERROR_INVALID_DATA)
+    };
+    let header = get(2, 0, 0, 9)?;
+    let len = word(&header, 2).unwrap_or(9).clamp(9, 16384);
+    let config = get(2, 0, 0, len).unwrap_or(header);
+    let lang = get(3, 0, 0, 255)
+        .ok()
+        .and_then(|s| word(&s, 2))
+        .unwrap_or(0x409);
+    let string_at = |pos: usize| {
+        dev.descriptor
+            .get(pos)
+            .filter(|i| **i != 0)
+            .and_then(|i| get(3, *i, lang, 255).ok())
+            .and_then(|s| descriptor_string(&s))
+            .unwrap_or_default()
+    };
+    Ok(Details {
+        serial: string_at(16),
+        product: string_at(15),
+        manufacturer: string_at(14),
+        power_ma: power_ma(&config, dev.speed),
+        config,
+    })
+}
+pub fn eject(instance_id: &str) -> Result<(), u32> {
+    if !instance_id.starts_with("USB\\VID_") {
+        return Err(ERROR_INVALID_DATA);
+    }
+    unsafe {
+        let mut dev = 0;
+        let rc = CM_Locate_DevNodeW(&mut dev, wide(instance_id).as_ptr(), 0);
+        if rc != CR_SUCCESS {
+            return Err(rc);
+        }
+        let rc = CM_Request_Device_EjectW(dev, null_mut(), null_mut(), 0, 0);
+        if rc == CR_SUCCESS { Ok(()) } else { Err(rc) }
+    }
+}
+pub struct Watch {
+    registrations: Vec<HCMNOTIFICATION>,
+    _sender: Box<Sender<()>>,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        for h in &self.registrations {
+            unsafe {
+                CM_Unregister_Notification(*h);
+            }
+        }
+    }
+}
+pub fn watch(tx: Sender<()>) -> Option<Watch> {
+    unsafe extern "system" fn notify(
+        _: HCMNOTIFICATION,
+        ctx: *const std::ffi::c_void,
+        _: CM_NOTIFY_ACTION,
+        _: *const CM_NOTIFY_EVENT_DATA,
+        _: u32,
+    ) -> u32 {
+        // Registration holds the boxed sender until Unregister has drained callbacks.
+        let _ = unsafe { &*ctx.cast::<Sender<()>>() }.send(());
+        0
+    }
+    let sender = Box::new(tx);
+    let mut registrations = Vec::new();
+    for guid in [
+        GUID_DEVINTERFACE_USB_DEVICE,
+        GUID_DEVINTERFACE_USB_HUB,
+        GUID_DEVINTERFACE_VOLUME,
+        GUID_DEVINTERFACE_DISK,
+    ] {
+        unsafe {
+            let mut filter = CM_NOTIFY_FILTER {
+                cbSize: size_of::<CM_NOTIFY_FILTER>() as _,
+                FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
+                ..zeroed()
+            };
+            filter.u.DeviceInterface.ClassGuid = guid;
+            let mut h = null_mut();
+            if CM_Register_Notification(
+                &filter,
+                (&*sender as *const Sender<()>).cast(),
+                Some(notify),
+                &mut h,
+            ) == CR_SUCCESS
+            {
+                registrations.push(h)
+            }
+        }
+    }
+    if registrations.is_empty() {
+        None
+    } else {
+        Some(Watch {
+            registrations,
+            _sender: sender,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn windows_sdk_layout() {
+        use std::mem::offset_of;
+        assert_eq!(
+            offset_of!(USB_NODE_CONNECTION_INFORMATION_EX, ConnectionStatus),
+            31
+        );
+        assert_eq!(offset_of!(USB_NODE_CONNECTION_INFORMATION_EX, Speed), 23);
+        assert_eq!(offset_of!(USB_HUB_INFORMATION, HubIsBusPowered) + 4, 75);
+        assert_eq!(
+            offset_of!(USB_PORT_CONNECTOR_PROPERTIES, CompanionPortNumber),
+            14
+        );
+        assert_eq!(offset_of!(USB_DESCRIPTOR_REQUEST, Data), 12);
+    }
+    #[test]
+    fn read_only_enumeration() {
+        let c = capture();
+        let snapshot = c.decode(1);
+        assert_eq!(c.roots.len(), snapshot.roots.len());
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        for p in snapshot.ports() {
+            assert!(!p.key.is_empty());
+        }
+    }
+}

@@ -1,0 +1,90 @@
+name: USBscape Windows
+on:
+  push:
+    branches: [main, feature/usbscape]
+    paths: ["**/*.rs", "**/*.toml", "**/*.lock", "app/**", "installer/**", ".github/workflows/windows.yml"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.event_name != 'pull_request' || github.head_ref != 'feature/usbscape' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo +stable fmt --all -- --check
+      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +stable test --locked --workspace
+      - run: cargo +stable build --release --locked -p usbscape
+      - name: Check executable and package portable build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist
+          Copy-Item target/release/usbscape.exe dist/USBscape.exe
+          Copy-Item LICENSE,app/assets/OFL.txt,README.md dist/
+          Copy-Item -Recurse docs dist/
+          $test = Start-Process -FilePath "$pwd/dist/USBscape.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw "USBscape self-test failed ($($test.ExitCode))" }
+          $hash = (Get-FileHash dist/USBscape.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  USBscape.exe" | Set-Content -Encoding ascii dist/SHA256SUMS
+          "USBscape.exe SHA256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: USBscape-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Build per-user installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installer/USBscape.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+          Get-ChildItem setup/*.exe | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content -Encoding ascii setup/SHA256SUMS
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: USBscape-Setup-Windows-x64
+          path: setup/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Open and close the read-only demo UI
+        shell: pwsh
+        run: |
+          $ui = Start-Process -FilePath "$pwd/dist/USBscape.exe" -ArgumentList '--smoke-ui' -PassThru
+          if (!$ui.WaitForExit(60000)) { $ui.Kill(); throw 'Window startup timed out' }
+          if ($ui.ExitCode -ne 0) { throw "Window startup failed ($($ui.ExitCode))" }
+      - name: Test silent installation and removal on the runner
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'USBscape'
+          $installer = (Get-ChildItem setup/*.exe).FullName
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $setup = Start-Process $installer -ArgumentList "$flags /DIR=""$dest""" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installation failed ($($setup.ExitCode))" }
+          if ((Get-FileHash "$dest/USBscape.exe").Hash -ne (Get-FileHash dist/USBscape.exe).Hash) {
+            throw 'The installed executable differs from the portable build'
+          }
+          $remove = Start-Process "$dest/unins000.exe" -ArgumentList $flags -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path "$dest/USBscape.exe")) { throw 'Uninstall failed' }
