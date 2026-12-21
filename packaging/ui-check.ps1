@@ -97,6 +97,8 @@ Memory $p "Window open"
 # 2. A test with consent, then the other pages.
 Click $p "Test speed"
 Click $p "Test again"
+[void](Find $p "This is the right drive")
+Start-Sleep 1
 Shot "3-consent"
 Click $p "This is the right drive"
 Click $p "Start test"
@@ -119,7 +121,9 @@ Memory $p "Tray after closing"
 Start-Sleep 33
 Memory $p "Tray 33 s later"
 Alive $p
-Stop-Process $p
+# An installer closes the app the same way before it replaces the file.
+taskkill /PID $p.Id | Out-Host
+if (-not $p.WaitForExit(15000)) { throw "USBscape ignored the request to close" }
 
 # 3. The notification closes by itself.
 $p = Launch "--demo --pl --toast --effects glass"

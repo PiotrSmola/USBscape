@@ -10,8 +10,9 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed},
-        mpsc,
+        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
     },
+    time::{Duration, Instant},
 };
 use windows_sys::{
     Win32::{
@@ -23,7 +24,10 @@ use windows_sys::{
             LibraryLoader::GetModuleHandleW,
             Power::*,
             Registry::*,
-            Threading::{CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize},
+            Threading::{
+                CreateEventW, CreateMutexW, GetCurrentProcess, INFINITE, SetEvent,
+                SetProcessWorkingSetSize,
+            },
         },
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -46,6 +50,56 @@ fn fill(out: &mut [u16], s: &str) {
     let n = out.len() - 1;
     for (a, b) in out[..n].iter_mut().zip(s.encode_utf16()) {
         *a = b
+    }
+}
+/// Every coordinate below is in real pixels, also before the first window.
+pub fn prepare() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+/// Signals that a message is waiting.
+fn event() -> HANDLE {
+    static EVENT: OnceLock<isize> = OnceLock::new();
+    *EVENT.get_or_init(|| unsafe { CreateEventW(null(), 0, 0, null()) as _ }) as _
+}
+pub fn wake() {
+    unsafe {
+        SetEvent(event());
+    }
+}
+/// Wait for a message with no window open. The event loop library keeps a
+/// hidden window on this thread, so broadcasts from other programs still have
+/// to be answered. Posted messages stay queued for the next real window.
+pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
+    let end = limit.map(|d| Instant::now() + d);
+    loop {
+        match inbox.try_recv() {
+            Ok(m) => return Ok(m),
+            Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+            Err(TryRecvError::Empty) => {}
+        }
+        let left = match end.map(|e| e.saturating_duration_since(Instant::now())) {
+            Some(d) if d.is_zero() => return Err(RecvTimeoutError::Timeout),
+            Some(d) => d.as_millis() as u32 + 1,
+            None => INFINITE,
+        };
+        unsafe {
+            MsgWaitForMultipleObjectsEx(1, &event(), left, QS_SENDMESSAGE, 0);
+            let mut msg = zeroed::<MSG>();
+            PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+    }
+}
+/// Work area of the main screen in points.
+pub fn room() -> egui::Vec2 {
+    unsafe {
+        let mut r = zeroed::<RECT>();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0) == 0 {
+            return egui::Vec2::INFINITY;
+        }
+        let scale = GetDpiForSystem().max(96) as f32 / 96.;
+        egui::vec2((r.right - r.left) as f32, (r.bottom - r.top) as f32) / scale
     }
 }
 pub fn first() -> bool {
@@ -121,7 +175,17 @@ pub fn autostart(on: bool) -> bool {
     }
 }
 pub fn manager() {
-    let _ = Command::new("mmc.exe").arg("devmgmt.msc").spawn();
+    // The shell asks for elevation when the account needs it.
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            w!("devmgmt.msc"),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
 /// Screen rectangle of the panel or toast, and what part of it is visible.
 struct Spot {
@@ -240,7 +304,7 @@ pub fn place(surface: crate::Surface) -> crate::Place {
         let (mut dpi, mut other) = (96, 96);
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other);
         let scale = dpi.max(96) as f32 / 96.;
-        let size = if panel { [720., 596.] } else { [392., 180.] };
+        let size = if panel { crate::PANEL } else { crate::TOAST };
         let spot = layout(icon, m.rcMonitor, m.rcWork, scale, size, panel && found);
         let w = spot.window;
         let points = |r: RECT| {
@@ -336,6 +400,23 @@ pub fn pin(on: bool) {
         SetWindowRgn(hwnd, region, 1);
     }
 }
+static BEFORE: AtomicIsize = AtomicIsize::new(0);
+/// The window library writes its own styles whenever it shows the window, so
+/// they are corrected on the way in: no taskbar button, not in Alt+Tab.
+unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == WM_STYLECHANGING && wp as i32 == GWL_EXSTYLE && lp != 0 {
+            let s = &mut *(lp as *mut STYLESTRUCT);
+            s.styleNew = s.styleNew & !WS_EX_APPWINDOW | WS_EX_TOOLWINDOW;
+            if TOAST.load(Relaxed) {
+                s.styleNew |= WS_EX_NOACTIVATE
+            }
+        }
+        let before = std::mem::transmute::<isize, WNDPROC>(BEFORE.load(Relaxed));
+        CallWindowProcW(before, hwnd, msg, wp, lp)
+    }
+}
+static TOAST: AtomicBool = AtomicBool::new(false);
 pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
     let Ok(handle) = cc.window_handle() else {
         return;
@@ -361,12 +442,10 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
         if !flyout {
             return;
         }
-        let mut flags = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        flags = flags & !WS_EX_APPWINDOW | WS_EX_TOOLWINDOW;
-        if surface == crate::Surface::Toast {
-            flags |= WS_EX_NOACTIVATE
-        }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, flags as _);
+        TOAST.store(surface == crate::Surface::Toast, Relaxed);
+        BEFORE.store(GetWindowLongPtrW(hwnd, GWLP_WNDPROC), Relaxed);
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, flyout_proc as *const () as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
         let window = SPOT.lock().ok().and_then(|s| s.as_ref().map(|s| s.window));
         let Some(r) = window else { return };
         // Moving to a screen with another scale makes winit resize the window,
@@ -504,12 +583,28 @@ fn icon(op: u32) -> bool {
             data.as_ptr(),
         );
         let ok = Shell_NotifyIconW(op, &item) != 0;
-        if op == NIM_ADD && ok {
+        if op != NIM_DELETE && ok {
             item.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             Shell_NotifyIconW(NIM_SETVERSION, &item);
         }
         DestroyIcon(item.hIcon);
         ok
+    }
+}
+/// Explorer may not be ready yet at sign-in or right after a restart.
+fn add() {
+    unsafe {
+        if icon(NIM_MODIFY) || icon(NIM_ADD) {
+            KillTimer(tray(), 1);
+        } else {
+            SetTimer(tray(), 1, 3000, None);
+        }
+    }
+}
+/// Remove the icon, which would otherwise stay until the pointer touches it.
+pub fn stop() {
+    if !tray().is_null() {
+        icon(NIM_DELETE);
     }
 }
 pub fn status(level: u8) {
@@ -526,6 +621,10 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
     unsafe {
         match msg {
             OPEN => action(Action::Map),
+            // An installer or the end of the session.
+            WM_CLOSE => action(Action::Quit),
+            WM_ENDSESSION if wp != 0 => action(Action::Quit),
+            WM_TIMER => add(),
             WM_HOTKEY => action(Action::Toggle),
             KEY => {
                 UnregisterHotKey(hwnd, 1);
@@ -579,9 +678,7 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 icon(NIM_DELETE);
                 PostQuitMessage(0);
             }
-            _ if DATA.get().is_some_and(|d| msg == d.1) => {
-                icon(NIM_ADD);
-            }
+            _ if DATA.get().is_some_and(|d| msg == d.1) => add(),
             _ => return DefWindowProcW(hwnd, msg, wp, lp),
         }
         0
@@ -629,11 +726,11 @@ pub fn start(mail: &Mail, settings: &storage::Settings) -> bool {
             null(),
         );
         TRAY.store(hwnd as _, Relaxed);
-        let ok = !hwnd.is_null() && icon(NIM_ADD);
-        let _ = ready.send(ok);
-        if !ok {
+        let _ = ready.send(!hwnd.is_null());
+        if hwnd.is_null() {
             return;
         }
+        add();
         let mut msg = zeroed::<MSG>();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -662,7 +759,7 @@ mod tests {
         // Taskbar at the bottom, icon near the clock.
         let icon = r(1700, 1036, 1724, 1076);
         let s = layout(icon, screen, r(0, 0, 1920, 1032), 1., [720., 596.], true);
-        assert_eq!((s.pane.right, s.pane.bottom), (1880, 1020));
+        assert_eq!((s.pane.right, s.pane.bottom), (1892, 1020));
         let n = s.neck.unwrap();
         assert!(n.left < 1700 && n.right > 1724 && n.bottom == 1080);
         assert!(s.window.bottom == 1080 && s.window.right <= 1920);

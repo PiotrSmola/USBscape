@@ -8,9 +8,26 @@ pub use ffi::*;
 mod desktop {
     use crate::{Mail, Place, Surface};
     use egui::{Rect, pos2, vec2};
-    use std::{path::PathBuf, process::Command};
+    use std::{
+        path::PathBuf,
+        process::Command,
+        sync::mpsc::{Receiver, RecvTimeoutError},
+        time::Duration,
+    };
 
     pub type Gpu = ();
+    pub fn prepare() {}
+    pub fn stop() {}
+    pub fn wake() {}
+    pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
+        match limit {
+            Some(t) => inbox.recv_timeout(t),
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        }
+    }
+    pub fn room() -> egui::Vec2 {
+        egui::Vec2::INFINITY
+    }
     pub fn first() -> bool {
         true
     }
@@ -43,11 +60,7 @@ mod desktop {
     /// Only for `--panel` and `--toast`, there is no tray here.
     pub fn place(surface: Surface) -> Place {
         let panel = surface == Surface::Panel;
-        let pane = if panel {
-            vec2(720., 596.)
-        } else {
-            vec2(392., 180.)
-        };
+        let pane = egui::Vec2::from(if panel { crate::PANEL } else { crate::TOAST });
         let pane = Rect::from_min_size(pos2(24., 24.), pane);
         let icon = Rect::from_center_size(
             pos2(pane.right() - 190., pane.bottom() + 40.),

@@ -42,6 +42,7 @@ impl Mail {
     }
     pub fn send(&self, m: Msg) -> bool {
         let ok = self.tx.send(m).is_ok();
+        crate::platform::wake();
         if let Ok(guard) = self.window.lock()
             && let Some(ctx) = guard.as_ref()
         {

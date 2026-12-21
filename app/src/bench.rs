@@ -209,7 +209,10 @@ pub fn metrics(p: &Painter, r: Rect, report: &Report, l: Lang, pal: Palette) {
             (true, true) => l.t("Random write", "Zapis losowy"),
         };
         let block = if m.block == 4096 { "4 KiB" } else { "1 MiB" };
-        let note = format!("MB/s · {block}, {} {}", l.t("queue", "kolejka"), m.queue);
+        let mut note = format!("MB/s · {block}, {} {}", l.t("queue", "kolejka"), m.queue);
+        if w < 165. {
+            note = format!("MB/s · {block}")
+        }
         cropped(p, pos2(x, r.top() + 8.), name, 12., w - 26., true, pal.sub);
         text(
             p,
@@ -355,6 +358,29 @@ pub fn verdict(t: &Record, max: Option<Speed>, l: Lang, pal: Palette) -> Verdict
 /// "Fast. The drive uses its full link." Returns the next y.
 pub fn headline(p: &Painter, r: Rect, y: f32, v: &Verdict, pal: Palette) -> f32 {
     let w = text(p, pos2(r.left(), y + 28.), &v.word, 45., true, v.color);
+    let full = galley(p, &v.line, 19.5, true, pal.ink, 2000.).size().x;
+    if full > r.width() - w - 17. {
+        // Too long to stand beside the word.
+        let h = para(
+            p,
+            pos2(r.left(), y + 60.),
+            &v.line,
+            19.5,
+            true,
+            r.width(),
+            pal.ink,
+        );
+        let y = y + 66. + h;
+        return y + para(
+            p,
+            pos2(r.left(), y),
+            &v.why,
+            13.5,
+            false,
+            r.width().min(760.),
+            pal.sub,
+        );
+    }
     cropped(
         p,
         pos2(r.left() + w + 17., y + 37.),
@@ -374,6 +400,8 @@ impl App {
         if !volumes.iter().any(|v| v.2.guid == self.bench.target)
             && let Some(v) = volumes.first()
             && self.bench.active.is_none()
+            // While cables are swapped the drive is away for a moment.
+            && (!self.bench.cables || self.bench.target.is_empty())
         {
             self.bench.target = v.2.guid.clone()
         }

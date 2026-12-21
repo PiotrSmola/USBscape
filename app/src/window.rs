@@ -11,6 +11,7 @@ impl App {
             tint: self.pal.glass,
             rim: if self.pal.dark { 0.42 } else { 1. },
             level: 0,
+            floor: 1e6,
         }
     }
     pub fn pour(&self, p: &Painter, blobs: &[Blob], bezel: f32, join: f32) {
@@ -44,30 +45,36 @@ impl App {
             self.window_size = Some(r.size())
         }
         let busy = self.bench.consent.is_some();
+        // Nothing under the consent sheet reacts, not even to the keyboard.
+        let under = &mut ui.new_child(UiBuilder::new().max_rect(r));
+        if busy {
+            under.visuals_mut().disabled_alpha = 1.;
+            under.disable()
+        }
         let bar = rect(20., 16., (r.width() - 180.).clamp(700., 820.), 52.);
         let mut regions = vec![bar];
         let mut callouts = vec![];
         match self.page {
             Page::Map => {
                 regions.extend(self.map_panes(r));
-                callouts = self.map_view(ui, r, busy);
+                callouts = self.map_view(under, r, busy);
                 regions.extend(callouts.iter().map(|c| c.body.expand(14.)));
             }
-            Page::Bench => self.bench_view(ui, r),
-            Page::History => self.history_view(ui, r),
-            Page::Settings => self.settings_view(ui, r),
+            Page::Bench => self.bench_view(under, r),
+            Page::History => self.history_view(under, r),
+            Page::Settings => self.settings_view(under, r),
         }
-        let notice = self.notice_rect(ui, r);
+        let notice = self.notice_rect(under, r);
         regions.extend(notice);
-        self.capture(ui, 0, &regions);
+        self.capture(under, 0, &regions);
         match self.page {
-            Page::Map => self.map_glass(ui, r, callouts, busy),
-            Page::Bench => self.bench_glass(ui, r, busy),
+            Page::Map => self.map_glass(under, r, callouts, busy),
+            Page::Bench => self.bench_glass(under, r, busy),
             _ => {}
         }
-        self.toolbar(ui, r, bar);
+        self.toolbar(under, r, bar);
         if let Some(n) = notice {
-            self.notice_view(ui, n)
+            self.notice_view(under, n)
         }
         if busy {
             self.consent(ui, r)
@@ -133,12 +140,13 @@ impl App {
         let field = ui.put(
             search,
             TextEdit::singleline(&mut self.search)
+                .id(Id::new("search"))
                 .frame(false)
                 .vertical_align(Align::Center)
                 .desired_width(search.width())
                 .hint_text(RichText::new(hint).color(pal.faint)),
         );
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+        if ui.is_enabled() && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
             field.request_focus()
         }
         if field.changed() && !matches!(self.page, Page::History | Page::Map) {
@@ -427,6 +435,7 @@ impl App {
             let hint = c.target.record.name.clone();
             field(
                 ui,
+                "consent-name",
                 rect(inner.left(), inner.top() - 14., inner.width(), 28.),
                 &mut c.typed,
                 &hint,

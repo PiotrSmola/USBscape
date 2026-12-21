@@ -21,6 +21,9 @@ struct Bus<'a> {
     root: Option<usize>,
     link: Option<(Pos2, Speed)>,
 }
+/// The suggested port pulses only briefly. An idle window must not redraw.
+const PULSE: Duration = Duration::from_secs(6);
+
 #[derive(Default)]
 struct Plan<'a> {
     rows: Vec<Row<'a>>,
@@ -482,7 +485,7 @@ impl App {
                 let line = Stroke::new(1.6 * z, if glow { c } else { pal.faint });
                 q.line_segment([a, socket_at.left_center()], line);
                 if glow || selected {
-                    let beat = if glow && motion {
+                    let beat = if glow && motion && self.map.pulse.elapsed() < PULSE {
                         ctx.request_repaint_after(Duration::from_millis(33));
                         0.5 + 0.5 * (ctx.input(|i| i.time) * 2.4).sin() as f32
                     } else {
