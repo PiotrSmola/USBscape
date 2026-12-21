@@ -38,6 +38,10 @@ pub struct Settings {
     pub polish: bool,
     pub theme: Theme,
     pub quality: Quality,
+    /// How clear the glass is, from 0 (solid) to 100.
+    pub clarity: u8,
+    /// The user has chosen the clarity at the first start.
+    pub welcomed: bool,
     pub expert: bool,
     pub notifications: bool,
     pub prompt: bool,
@@ -51,6 +55,8 @@ impl Default for Settings {
             polish: false,
             theme: Theme::System,
             quality: Quality::Auto,
+            clarity: 70,
+            welcomed: false,
             expert: false,
             notifications: true,
             prompt: false,

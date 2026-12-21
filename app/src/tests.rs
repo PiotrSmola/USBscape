@@ -22,6 +22,7 @@ impl Rig {
         let settings = Settings {
             polish: pl,
             theme: Theme::Light,
+            welcomed: true,
             ..Default::default()
         };
         let (mail, inbox) = Mail::new();
@@ -220,6 +221,27 @@ fn quitting_waits_for_the_test_and_ignores_other_wishes() {
     assert!(!rig.shapes.is_empty());
 }
 #[test]
+fn first_start_asks_for_transparency_once() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    rig.app.settings.quality = Quality::Matte;
+    rig.app.settings.welcomed = false;
+    rig.frames(3, vec![]);
+    let r = rig.find("Transparency").unwrap();
+    rig.click_at(pos2(r.left() + 2., r.center().y));
+    assert_eq!(rig.app.settings.clarity, 0);
+    rig.click_at(pos2(r.right() - 2., r.center().y));
+    assert_eq!(rig.app.settings.clarity, 100);
+    rig.key(egui::Key::ArrowLeft);
+    // Nothing behind the sheet reacts.
+    rig.click("Settings");
+    assert_eq!(rig.app.page, Page::Map);
+    rig.click("Done");
+    assert!(rig.app.saved.welcomed && rig.app.saved.clarity >= 95);
+    rig.click("Settings");
+    rig.settle();
+    assert!(rig.find("Transparency").is_some() && rig.find("Done").is_none());
+}
+#[test]
 fn escape_closes_one_thing_at_a_time() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
     rig.click("Test speed");
@@ -338,9 +360,12 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 15] = [
+    let views: [(&str, Vec2, Prepare); 16] = [
         ("map", vec2(1440., 900.), |_| {}),
         ("map-assistant", vec2(1440., 900.), |r| r.app.select.clear()),
+        ("welcome", vec2(1200., 800.), |r| {
+            r.app.settings.welcomed = false
+        }),
         ("map-small", vec2(960., 620.), |_| {}),
         ("map-dark", vec2(1440., 900.), |r| {
             r.app.settings.theme = Theme::Dark
@@ -412,6 +437,26 @@ fn render_every_view() {
         rig.state = Some(state.clone());
         rig.app.engine = Some(Engine::new(&state));
         rig.app.settings.quality = Quality::Glass;
+        // The desktop under the window, from a picture.
+        if let Ok(path) = std::env::var("USBSCAPE_RENDER_BEHIND") {
+            let i = image::open(path).unwrap().to_rgba8();
+            let area = [i.width() as usize, i.height() as usize];
+            let image = egui::ColorImage::from_rgba_unmultiplied(area, &i);
+            let shot = glass::Shot {
+                origin: [0, 0],
+                image,
+            };
+            let e = rig.app.engine.as_ref().unwrap();
+            rig.app.behind = Some(e.backdrop(None, &shot));
+            rig.app.settings.theme = match std::env::var("USBSCAPE_RENDER_THEME").as_deref() {
+                Ok("light") => Theme::Light,
+                Ok("dark") => Theme::Dark,
+                _ => Theme::System,
+            };
+            if let Ok(v) = std::env::var("USBSCAPE_RENDER_CLARITY") {
+                rig.app.settings.clarity = v.parse().unwrap()
+            }
+        }
         prepare(&mut rig);
         rig.settle();
         let (w, h) = (size.x as u32, size.y as u32);

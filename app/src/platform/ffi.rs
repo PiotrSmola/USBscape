@@ -1,6 +1,6 @@
 //! The tray icon lives in a native window with its own thread and message loop,
 //! so it works while no other window exists.
-use crate::{Action, Mail, Msg};
+use crate::{Action, Mail, Msg, glass::Shot};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     mem::zeroed,
@@ -9,7 +9,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering::Relaxed},
         mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
     },
     time::{Duration, Instant},
@@ -36,6 +36,8 @@ use windows_sys::{
 const CLICK: u32 = WM_APP + 10;
 const OPEN: u32 = WM_APP + 11;
 const KEY: u32 = WM_APP + 12;
+/// Lets test scripts take pictures of the window.
+const SHOW: u32 = WM_APP + 13;
 static DATA: OnceLock<(Mail, u32)> = OnceLock::new();
 static TRAY: AtomicIsize = AtomicIsize::new(0);
 static PL: AtomicBool = AtomicBool::new(false);
@@ -85,9 +87,14 @@ pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTi
             None => INFINITE,
         };
         unsafe {
-            MsgWaitForMultipleObjectsEx(1, &event(), left, QS_SENDMESSAGE, 0);
+            let kinds = QS_SENDMESSAGE | QS_POSTMESSAGE;
+            MsgWaitForMultipleObjectsEx(1, &event(), left, kinds, 0);
             let mut msg = zeroed::<MSG>();
             PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            // Programs that close others may ask the hidden window of the library.
+            if PeekMessageW(&mut msg, null_mut(), WM_CLOSE, WM_CLOSE, PM_REMOVE) != 0 {
+                action(Action::Quit)
+            }
         }
     }
 }
@@ -326,42 +333,182 @@ pub fn place(surface: crate::Surface) -> crate::Place {
         place
     }
 }
+/// Copies of a part of the screen. The bitmap is kept between copies.
+struct Camera {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    size: [i32; 2],
+}
+impl Camera {
+    fn new(w: i32, h: i32) -> Option<Self> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        unsafe {
+            let mut info = zeroed::<BITMAPINFO>();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as _,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..zeroed()
+            };
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bitmap.is_null() || bits.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let old = SelectObject(dc, bitmap);
+            Some(Self {
+                dc,
+                bitmap,
+                old,
+                bits: bits.cast(),
+                size: [w, h],
+            })
+        }
+    }
+    /// The pixels are valid until the next call.
+    fn take(&mut self, x: i32, y: i32) -> Option<&[[u8; 4]]> {
+        let [w, h] = self.size;
+        unsafe {
+            let screen = GetDC(null_mut());
+            let ok = BitBlt(self.dc, 0, 0, w, h, screen, x, y, SRCCOPY) != 0;
+            ReleaseDC(null_mut(), screen);
+            GdiFlush();
+            ok.then(|| std::slice::from_raw_parts(self.bits.cast(), (w * h) as usize))
+        }
+    }
+}
+impl Drop for Camera {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+fn shot(origin: [i32; 2], size: [i32; 2], pixels: &[[u8; 4]]) -> Shot {
+    let pixels = pixels
+        .iter()
+        .map(|p| egui::Color32::from_rgb(p[2], p[1], p[0]))
+        .collect();
+    Shot {
+        origin,
+        image: egui::ColorImage::new(size.map(|v| v as usize), pixels),
+    }
+}
 /// The desktop where the window is about to open. It stays in memory and
 /// is dropped with the window.
-unsafe fn screenshot(r: RECT) -> Option<egui::ColorImage> {
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    if w <= 0 || h <= 0 {
-        return None;
+fn screenshot(r: RECT) -> Option<Shot> {
+    let size = [r.right - r.left, r.bottom - r.top];
+    let mut camera = Camera::new(size[0], size[1])?;
+    let pixels = camera.take(r.left, r.top)?;
+    Some(shot([r.left, r.top], size, pixels))
+}
+/// The latest picture of the desktop under the window.
+static LATEST: Mutex<Option<Shot>> = Mutex::new(None);
+/// Which watching thread is current. Any other one ends.
+static WATCH: AtomicU32 = AtomicU32::new(0);
+/// Set to let other programs see the window for a moment.
+static POSE: AtomicBool = AtomicBool::new(false);
+pub fn latest() -> Option<Shot> {
+    LATEST.lock().ok()?.take()
+}
+fn exclude(hwnd: HWND, on: bool) -> bool {
+    let how = if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    unsafe { SetWindowDisplayAffinity(hwnd, how) != 0 }
+}
+/// Follow what happens under the window while it is open. The window leaves
+/// itself out of screen captures, so the picture holds only what is below it.
+/// `calm` saves power with fewer pictures.
+pub fn live(on: bool, calm: bool, mail: &Mail) {
+    let turn = WATCH.fetch_add(1, Relaxed) + 1;
+    let view = VIEW.load(Relaxed);
+    if view == 0 {
+        return;
     }
-    unsafe {
-        let screen = GetDC(null_mut());
-        let dc = CreateCompatibleDC(screen);
-        let bitmap = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(dc, bitmap);
-        let mut ok = BitBlt(dc, 0, 0, w, h, screen, r.left, r.top, SRCCOPY) != 0;
-        SelectObject(dc, old);
-        let mut info = zeroed::<BITMAPINFO>();
-        info.bmiHeader = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as _,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..zeroed()
+    // Windows before 10 version 2004 cannot do this.
+    if !on || !exclude(view as HWND, true) {
+        exclude(view as HWND, false);
+        return;
+    }
+    let mail = mail.clone();
+    std::thread::spawn(move || watch(view as HWND as isize, turn, calm, mail));
+}
+fn watch(view: isize, turn: u32, calm: bool, mail: Mail) {
+    const TICK: Duration = Duration::from_millis(30);
+    let hwnd = view as HWND;
+    let slowest = Duration::from_millis(if calm { 500 } else { 150 });
+    let quickest = if calm { TICK * 5 } else { TICK };
+    let (mut camera, mut last) = (None::<Camera>, Vec::<[u8; 4]>::new());
+    let mut seen = [0; 2];
+    let mut pause = quickest;
+    // The exclusion takes effect with the next picture the system composes.
+    let mut due = Instant::now() + TICK * 2;
+    let mut posing = None::<Instant>;
+    loop {
+        std::thread::sleep(TICK);
+        if WATCH.load(Relaxed) != turn || unsafe { IsWindow(hwnd) } == 0 {
+            return;
+        }
+        // Someone takes a screenshot, and the window should be on it.
+        let held = |k: u16| unsafe { GetAsyncKeyState(i32::from(k)) } < 0;
+        let snip = held(VK_LWIN) && held(VK_SHIFT) && held(u16::from(b'S'));
+        if held(VK_SNAPSHOT) || snip || POSE.swap(false, Relaxed) {
+            exclude(hwnd, false);
+            posing = Some(Instant::now() + Duration::from_secs(12));
+        }
+        if let Some(end) = posing {
+            if Instant::now() < end {
+                continue;
+            }
+            posing = None;
+            exclude(hwnd, true);
+            due = Instant::now() + TICK * 2;
+        }
+        if Instant::now() < due || unsafe { IsIconic(hwnd) } != 0 {
+            continue;
+        }
+        let (mut r, mut at) = unsafe { (zeroed::<RECT>(), zeroed::<POINT>()) };
+        unsafe {
+            GetClientRect(hwnd, &mut r);
+            ClientToScreen(hwnd, &mut at);
+        }
+        // A margin, so that a moving window has something to show meanwhile.
+        let m = 48;
+        let origin = [at.x - m, at.y - m];
+        let size = [r.right + 2 * m, r.bottom + 2 * m];
+        if camera.as_ref().is_none_or(|c| c.size != size) {
+            camera = Camera::new(size[0], size[1])
+        }
+        let start = Instant::now();
+        let pixels = camera.as_mut().and_then(|c| c.take(origin[0], origin[1]));
+        let Some(pixels) = pixels else {
+            due = start + slowest;
+            continue;
         };
-        let mut data = vec![0u8; (w * h * 4) as usize];
-        let bits = data.as_mut_ptr().cast();
-        ok &= GetDIBits(dc, bitmap, 0, h as _, bits, &mut info, DIB_RGB_COLORS) == h;
-        DeleteObject(bitmap);
-        DeleteDC(dc);
-        ReleaseDC(null_mut(), screen);
-        let pixels = data.as_chunks::<4>().0;
-        let pixels = pixels
-            .iter()
-            .map(|p| egui::Color32::from_rgb(p[2], p[1], p[0]))
-            .collect();
-        ok.then(|| egui::ColorImage::new([w as _, h as _], pixels))
+        if seen == origin && last == pixels {
+            pause = (pause * 3 / 2).min(slowest);
+        } else {
+            pause = quickest;
+            seen = origin;
+            last.clear();
+            last.extend_from_slice(pixels);
+            if let Ok(mut s) = LATEST.lock() {
+                *s = Some(shot(origin, size, pixels))
+            }
+            mail.poke();
+        }
+        // Never spend more than a fifth of the time on this.
+        due = start + pause.max(start.elapsed() * 5);
     }
 }
 /// Clip the window to the panel, its shadow and the drop over the icon, or to
@@ -467,6 +614,8 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
 /// The window library only queues the destruction of a window, and with no
 /// event loop running nobody would read that queue.
 pub fn close() {
+    WATCH.fetch_add(1, Relaxed);
+    latest();
     let hwnd = VIEW.swap(0, Relaxed) as HWND;
     unsafe {
         if !hwnd.is_null() && IsWindow(hwnd) != 0 {
@@ -631,6 +780,7 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
     unsafe {
         match msg {
             OPEN => action(Action::Map),
+            SHOW => POSE.store(true, Relaxed),
             // An installer or the end of the session.
             WM_CLOSE => action(Action::Quit),
             WM_ENDSESSION if wp != 0 => action(Action::Quit),

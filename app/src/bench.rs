@@ -959,14 +959,14 @@ impl App {
         let tag = rect(left, (c.y - radius - 26.).max(84.), w, 40.);
         self.capture(
             ui,
-            1,
+            2,
             &[tag, Rect::from_center_size(c, Vec2::splat(radius * 2.))],
         );
         let look = Look {
-            level: 1,
+            level: 2,
             ..self.look(22., 26.)
         };
-        let blobs = [Blob::lens(c, radius), Blob::pane(tag, 18.).tint(0.66)];
+        let blobs = [Blob::lens(c, radius), Blob::pane(tag, 18.)];
         pour(
             ui.painter(),
             self.engine.as_ref(),

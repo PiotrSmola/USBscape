@@ -7,7 +7,7 @@ struct Params {
     tint: vec4<f32>,   // rgb, rim strength
     box: array<vec4<f32>, 6>, // centre, half size
     opt: array<vec4<f32>, 6>, // corner radius, zoom, tint amount, blur amount
-    more: vec4<f32>,   // y where the shadow has to end
+    more: vec4<f32>,   // y where the shadow has to end, least tint, brightness to reach
 }
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -85,13 +85,21 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         c.b = look_up(q + shift * 1.15, blur).b;
     }
     let grey = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-    c = clamp(mix(vec3<f32>(grey), c, 1.18), vec3<f32>(0.0), vec3<f32>(1.0));
-    c = mix(c, u.tint.rgb, opt.z * mix(0.42, 1.0, inner));
+    c = clamp(mix(vec3<f32>(grey), c, mix(1.15, 1.45, u.look.z)), vec3<f32>(0.0), vec3<f32>(1.0));
+    // Little tint over a background of the same tone and more over the opposite
+    // one, decided for every spot, so that text stays readable anywhere.
+    let luma = vec3<f32>(0.299, 0.587, 0.114);
+    let behind = dot(textureSampleLevel(frosted, smp, (q + shift) * u.screen.z / u.screen.xy, 0.0).rgb, luma);
+    let own = dot(u.tint.rgb, luma);
+    let goal = u.more.z;
+    let need = clamp((goal - behind) / (own - goal + sign(own - goal) * 0.001) , 0.0, 100.0);
+    let amount = max(u.more.y, need / (1.0 + need)) * opt.z;
+    c = mix(c, u.tint.rgb, min(amount, 1.0) * mix(0.42, 1.0, inner));
 
     // Light comes from the top left and leaves at the bottom right.
     let facing = dot(n, vec2<f32>(-0.55, -0.835));
     let rim = u.tint.w;
-    let broad = exp(d / 6.5) * (0.36 + 0.40 * max(facing, 0.0) + 0.16 * max(-facing, 0.0));
+    let broad = exp(d / 5.0) * (0.10 + 0.30 * max(facing, 0.0) + 0.14 * max(-facing, 0.0));
     let edge = exp(d / 1.1) * (0.30 + 0.70 * facing * facing);
     c -= vec3<f32>(0.055) * exp(d / 13.0) * max(-facing, 0.0);
     c = mix(c, vec3<f32>(1.0), clamp((broad + edge) * rim, 0.0, 0.96));

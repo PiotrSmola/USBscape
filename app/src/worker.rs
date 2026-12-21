@@ -43,12 +43,16 @@ impl Mail {
     pub fn send(&self, m: Msg) -> bool {
         let ok = self.tx.send(m).is_ok();
         crate::platform::wake();
+        self.poke();
+        ok
+    }
+    /// Redraw the open window.
+    pub fn poke(&self) {
         if let Ok(guard) = self.window.lock()
             && let Some(ctx) = guard.as_ref()
         {
             ctx.request_repaint()
         }
-        ok
     }
 }
 pub fn spawn(mail: Mail, replay: Option<Capture>) -> Sender<Request> {

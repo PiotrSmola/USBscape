@@ -3,14 +3,37 @@ use crate::{glass::*, icons::*, theme::*, widgets::*, *};
 use egui::*;
 
 impl App {
+    /// 0 for solid panes, 1 for the clearest glass that text allows.
+    fn clarity(&self) -> f32 {
+        let c = f32::from(self.settings.clarity.min(100)) / 100.;
+        // Without refraction clear glass would only look like a missing pane.
+        if self.finish() == Finish::Glass {
+            c
+        } else {
+            c * 0.5
+        }
+    }
+    /// The first start asks how clear the glass should be.
+    pub fn greeting(&self) -> bool {
+        !self.settings.welcomed
+            && self.surface == Some(Surface::Window)
+            && self.finish() != Finish::Flat
+    }
     pub fn look(&self, bezel: f32, join: f32) -> Look {
+        let c = self.clarity();
         Look {
+            least: 0.9 - 0.84 * c,
+            goal: if self.pal.dark {
+                0.18 + 0.1 * c
+            } else {
+                0.82 - 0.09 * c
+            },
             bezel,
             join,
             shadow: if self.pal.dark { 0.4 } else { 0.1 },
             tint: self.pal.glass,
             rim: if self.pal.dark { 0.42 } else { 1. },
-            level: 0,
+            level: usize::from(self.surface == Some(Surface::Window)),
             floor: 1e6,
         }
     }
@@ -24,11 +47,63 @@ impl App {
         }
         let layer = ui.layer_id();
         if let Some(e) = &mut self.engine {
-            e.capture(ui.ctx(), &[layer], level, regions, self.pal.paper)
+            let passes = if level == 0
+                && self.surface == Some(Surface::Window)
+                && self.settings.clarity < 85
+            {
+                HEAVY
+            } else {
+                LIGHT
+            };
+            e.capture(ui.ctx(), &[layer], (level, passes), regions, self.pal.paper)
         }
     }
-    pub fn paper(&self, p: &Painter, r: Rect) {
-        p.rect_filled(r, 0, self.pal.paper);
+    /// The desktop under the window. False without a picture of it.
+    pub fn desktop(&self, ui: &Ui, r: Rect) -> bool {
+        let Some(b) = &self.behind else { return false };
+        let scale = ui.ctx().pixels_per_point();
+        // The picture stays in place on the screen while the window moves.
+        let window = ui.input(|i| i.viewport().inner_rect);
+        let at = window.map_or(Vec2::ZERO, |w| {
+            let own = (w.min.to_vec2() * scale).round();
+            (vec2(b.origin[0] as f32, b.origin[1] as f32) - own) / scale
+        });
+        let size = b.size().map(|v| v as f32 / scale);
+        let area = Rect::from_min_size(r.min + at, size.into());
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+        ui.painter().rect_filled(r, 0, self.pal.paper);
+        ui.painter().image(b.id, area, uv, Color32::WHITE);
+        true
+    }
+    pub fn paper(&mut self, ui: &Ui, r: Rect) {
+        let p = ui.painter();
+        if self.finish() != Finish::Flat && self.desktop(ui, r) {
+            self.capture(ui, 0, &[r]);
+            let c = self.clarity();
+            let look = Look {
+                bezel: 1.,
+                rim: 0.,
+                shadow: 0.,
+                tint: self.pal.paper,
+                least: 1. - 0.85 * c,
+                goal: if self.pal.dark {
+                    0.14 + 0.1 * c
+                } else {
+                    0.88 - 0.12 * c
+                },
+                level: 0,
+                ..self.look(1., 1.)
+            };
+            // Clears up softly once the first picture is there.
+            let age = self.shone.map_or(1., |t| t.elapsed().as_secs_f32() / 0.4);
+            if age < 1. {
+                ui.ctx().request_repaint()
+            }
+            let sheet = Blob::pane(r.expand(40.), 0.).tint(1. + 2. * (1. - age).max(0.));
+            pour(p, self.engine.as_ref(), self.finish(), &[sheet], &look);
+        } else {
+            p.rect_filled(r, 0, self.pal.paper);
+        }
         for x in 0..(r.width() / 24.) as usize + 1 {
             for y in 0..(r.height() / 24.) as usize + 1 {
                 let at = r.min + vec2(12. + x as f32 * 24., 12. + y as f32 * 24.);
@@ -39,12 +114,11 @@ impl App {
     pub fn window(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let ctx = ui.ctx().clone();
-        let p = ui.painter().clone();
-        self.paper(&p, r);
+        self.paper(ui, r);
         if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             self.window_size = Some(r.size())
         }
-        let busy = self.bench.consent.is_some();
+        let busy = self.bench.consent.is_some() || self.greeting();
         // Nothing under the consent sheet reacts, not even to the keyboard.
         let under = &mut ui.new_child(UiBuilder::new().max_rect(r));
         if busy {
@@ -66,17 +140,20 @@ impl App {
         }
         let notice = self.notice_rect(under, r);
         regions.extend(notice);
-        self.capture(under, 0, &regions);
+        self.capture(under, 1, &regions);
         match self.page {
             Page::Map => self.map_glass(under, r, callouts, busy),
-            Page::Bench => self.bench_glass(under, r, busy),
+            // The consent sheet needs the same scene as the lens on the chart.
+            Page::Bench if !busy => self.bench_glass(under, r, busy),
             _ => {}
         }
         self.toolbar(under, r, bar);
         if let Some(n) = notice {
             self.notice_view(under, n)
         }
-        if busy {
+        if self.greeting() {
+            self.greet(ui, r)
+        } else if busy {
             self.consent(ui, r)
         }
     }
@@ -175,7 +252,7 @@ impl App {
             shadow: if pal.dark { 0.13 } else { 0.05 },
             ..self.look(9., 1.)
         };
-        let blob = Blob::pane(drop, 16.).tint(if pal.dark { 0.3 } else { 0.72 });
+        let blob = Blob::pane(drop, 16.).tint(if pal.dark { 1.5 } else { 3.2 });
         pour(&p, self.engine.as_ref(), self.finish(), &[blob], &look);
         for ((page, name), w) in names.into_iter().zip(widths) {
             let area = rect(x, 21., w, 42.);
@@ -360,6 +437,48 @@ impl App {
             self.deed(d)
         }
     }
+    /// Everything behind this sheet is the preview.
+    fn greet(&mut self, ui: &mut Ui, r: Rect) {
+        let (l, pal) = (self.lang, self.pal);
+        let p = ui.painter().clone();
+        ui.interact(r, Id::new("veil"), Sense::click_and_drag());
+        let sheet = Rect::from_center_size(r.center(), vec2(480., 312.));
+        self.capture(ui, 2, &[sheet]);
+        let look = Look {
+            level: 2,
+            ..self.look(22., 1.)
+        };
+        let blobs = [Blob::pane(sheet, 34.)];
+        pour(&p, self.engine.as_ref(), self.finish(), &blobs, &look);
+        let inner = sheet.shrink2(vec2(36., 32.));
+        let title = l.t(
+            "How clear should the glass be?",
+            "Jak przezroczyste ma być szkło?",
+        );
+        text(&p, inner.min + vec2(0., 12.), title, 23., true, pal.ink);
+        let s = l.t(
+            "Move the slider and watch the window. You can change this later in Settings.",
+            "Przesuń suwak i patrz na okno. Później zmienisz to w ustawieniach.",
+        );
+        let w = inner.width();
+        let h = para(&p, inner.min + vec2(0., 34.), s, 13.5, false, w, pal.sub);
+        let y = inner.top() + 34. + h + 16.;
+        let name = l.t("Transparency", "Przezroczystość");
+        let area = rect(inner.left(), y, w, 28.);
+        slider(
+            ui,
+            "welcome-clarity",
+            area,
+            &mut self.settings.clarity,
+            name,
+            pal,
+        );
+        self.clarity_note(&p, pos2(inner.left(), y + 42.), w);
+        let go = rect(inner.right() - 150., inner.bottom() - 44., 150., 44.);
+        if primary(ui, "welcome", go, l.t("Done", "Gotowe"), pal) {
+            self.settings.welcomed = true
+        }
+    }
     fn consent(&mut self, ui: &mut Ui, r: Rect) {
         let (l, pal) = (self.lang, self.pal);
         let Some(mut c) = self.bench.consent.take() else {
@@ -387,12 +506,12 @@ impl App {
         };
         let size = vec2(460., if raw { 330. } else { 300. });
         let sheet = Rect::from_center_size(r.center(), size);
-        self.capture(ui, 1, &[sheet]);
+        self.capture(ui, 2, &[sheet]);
         let look = Look {
-            level: 1,
+            level: 2,
             ..self.look(22., 1.)
         };
-        let blob = Blob::pane(sheet, 32.).tint(0.84);
+        let blob = Blob::pane(sheet, 32.).tint(2.);
         pour(&p, self.engine.as_ref(), self.finish(), &[blob], &look);
         let mut inner = sheet.shrink2(vec2(34., 30.));
         let title = if raw {

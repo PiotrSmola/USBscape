@@ -632,7 +632,7 @@ impl App {
             }
         }
         if self.map.lens {
-            self.capture(ui, 1, &[r]);
+            self.capture(ui, 2, &[r]);
             self.lens(ui, r, busy);
         }
         let tools = self.tools_rect(r);
@@ -767,7 +767,7 @@ impl App {
             Blob::pane(Rect::from_center_size(small, Vec2::splat(38.)), 19.),
         ];
         let look = Look {
-            level: 1,
+            level: 2,
             ..self.look(26., 20.)
         };
         pour(

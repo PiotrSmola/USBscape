@@ -9,6 +9,8 @@ public static class Native {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string n);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);
 }
 "@
@@ -21,11 +23,16 @@ $Children = [System.Windows.Automation.TreeScope]::Children
 $All = [System.Windows.Automation.TreeScope]::Descendants
 
 function Shot($name) {
+  # Live glass leaves itself out of screen captures. Ask it to show up for once.
+  $tray = [Native]::FindWindow("USBscape.Tray.1", [NullString]::Value)
+  [void][Native]::PostMessage($tray, 0x800D, [IntPtr]::Zero, [IntPtr]::Zero)
+  Start-Sleep -Milliseconds 700
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($image)
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $image.Save((Join-Path $Out "$name.png"))
+  $script:Middle = $image.GetPixel($b.Width / 2, $b.Height / 2)
   $g.Dispose(); $image.Dispose()
 }
 function Windows($p) {
@@ -87,12 +94,32 @@ Shot "1-panel"
 Hotkey
 Until "panel closes" 10 { -not (Windows $p) } | Out-Null
 Start-Sleep 1
+# What moves under an open panel must show through it.
+Hotkey
+Click $p "Keep open"
+$form = New-Object System.Windows.Forms.Form
+$form.FormBorderStyle = "None"
+$form.BackColor = "Magenta"
+$form.WindowState = "Maximized"
+$form.Show()
+foreach ($i in 1..20) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
+Shot "1-panel-live"
+Write-Host "Under the glass: $Middle"
+$form.Close()
+if ($Middle.R -lt $Middle.G + 40) { throw "The glass did not follow the desktop" }
+Hotkey
+Until "pinned panel closes" 10 { -not (Windows $p) } | Out-Null
+Start-Sleep 1
 Hotkey
 Click $p "Show port"
 [void](Find $p "Speed test")
 Start-Sleep 2
 Shot "2-map"
 Memory $p "Window open"
+$before = $p.TotalProcessorTime
+Start-Sleep 10
+$p.Refresh()
+Write-Host ("Open window at rest: {0:N1}% of one processor" -f (($p.TotalProcessorTime - $before).TotalSeconds * 10))
 
 # 2. A test with consent, then the other pages.
 Click $p "Test speed"
@@ -125,10 +152,20 @@ Alive $p
 taskkill /PID $p.Id | Out-Host
 if (-not $p.WaitForExit(15000)) { throw "USBscape ignored the request to close" }
 
-# 3. The notification closes by itself.
-$p = Launch "--demo --pl --toast --effects glass"
+# 3. The first start asks how clear the glass should be.
+$p = Launch "--demo --pl --tray --welcome --effects glass"
+[void](Find $p "Gotowe")
+Start-Sleep 2
+Shot "8-welcome"
+Click $p "Gotowe"
+[void](Find $p "Historia")
+taskkill /F /PID $p.Id | Out-Host
+
+# 4. The notification closes by itself.
+$p = Launch "--demo --pl --tray --toast --effects glass"
 Until "toast" 15 { Windows $p } | Out-Null
 Start-Sleep 3
-Shot "8-toast"
-if (-not $p.WaitForExit(20000)) { throw "The toast did not close" }
+Shot "9-toast"
+Until "toast closes" 20 { -not (Windows $p) } | Out-Null
+taskkill /F /PID $p.Id | Out-Host
 Write-Host "All steps passed"
