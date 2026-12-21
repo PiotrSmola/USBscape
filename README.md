@@ -40,6 +40,8 @@ Glass is chosen automatically: full refraction, frosted on battery or a slow GPU
 
 Use **Speed test**, choose a mounted USB volume and a profile, then review the confirmation. Plugging in a drive never starts a test. Test files are created exclusively under a unique `USBscape-test-*` directory on the selected volume. Cleanup runs on success, error or cancellation. An abrupt disconnection or crash can leave an empty directory.
 
+![Result of an endurance test with the moment the drive slows down](docs/usbscape-test-pl.png)
+
 | Profile | Workload |
 | --- | --- |
 | Quick | 256 MiB file, sequential 1 MiB reads and writes at Q8 |
