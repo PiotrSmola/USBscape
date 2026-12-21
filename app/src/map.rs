@@ -513,7 +513,11 @@ impl App {
                 } else {
                     state.into()
                 };
-                let c = if glow { c } else { pal.sub };
+                let c = if glow {
+                    pal.speed_text(Speed::Super)
+                } else {
+                    pal.sub
+                };
                 let pos = a + vec2(66., 0.) * z;
                 let label = format!("{name} · {state}");
                 let bold = glow || selected;

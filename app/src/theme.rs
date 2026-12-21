@@ -25,6 +25,8 @@ pub struct Palette {
     pub brand: Color32,
     pub good: Color32,
     pub warn: Color32,
+    /// See `on_glass`.
+    pub clear: bool,
 }
 impl Palette {
     pub fn new(dark: bool) -> Self {
@@ -43,6 +45,7 @@ impl Palette {
                 brand: rgb(0x7F97FF),
                 good: rgb(0x55D98A),
                 warn: rgb(0xFF9D66),
+                clear: false,
             }
         } else {
             Self {
@@ -59,8 +62,32 @@ impl Palette {
                 brand: rgb(0x1E3FD8),
                 good: rgb(0x15803D),
                 warn: rgb(0xB4410C),
+                clear: false,
             }
         }
+    }
+    /// Stronger text colours for clear glass, where any colour may be behind.
+    pub fn on_glass(mut self) -> Self {
+        self.clear = true;
+        if self.dark {
+            self.sub = rgb(0xCDD0D6);
+            self.faint = rgb(0xB0B5BE);
+        } else {
+            self.sub = rgb(0x30343B);
+            self.faint = rgb(0x474C55);
+            self.brand = rgb(0x1832B4);
+            self.good = rgb(0x0B5528);
+            self.warn = rgb(0x862F08);
+        }
+        self
+    }
+    /// The colour of a speed for words instead of lines.
+    pub fn speed_text(self, s: Speed) -> Color32 {
+        let c = self.speed(s);
+        if self.dark {
+            return c;
+        }
+        c.lerp_to_gamma(Color32::BLACK, if self.clear { 0.48 } else { 0.2 })
     }
     pub fn speed(self, s: Speed) -> Color32 {
         let c = match s {

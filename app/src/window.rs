@@ -2,6 +2,12 @@
 use crate::{glass::*, icons::*, theme::*, widgets::*, *};
 use egui::*;
 
+/// All of a texture.
+const WHOLE: Rect = Rect {
+    min: Pos2::ZERO,
+    max: pos2(1., 1.),
+};
+
 impl App {
     /// 0 for solid panes, 1 for the clearest glass that text allows.
     fn clarity(&self) -> f32 {
@@ -47,60 +53,89 @@ impl App {
         }
         let layer = ui.layer_id();
         if let Some(e) = &mut self.engine {
-            let passes = if level == 0
-                && self.surface == Some(Surface::Window)
-                && self.settings.clarity < 85
-            {
-                HEAVY
-            } else {
-                LIGHT
-            };
-            e.capture(ui.ctx(), &[layer], (level, passes), regions, self.pal.paper)
+            e.capture(ui.ctx(), &[layer], (level, LIGHT), regions, self.pal.paper)
         }
     }
-    /// The desktop under the window. False without a picture of it.
-    pub fn desktop(&self, ui: &Ui, r: Rect) -> bool {
-        let Some(b) = &self.behind else { return false };
-        let scale = ui.ctx().pixels_per_point();
-        // The picture stays in place on the screen while the window moves.
-        let window = ui.input(|i| i.viewport().inner_rect);
-        let at = window.map_or(Vec2::ZERO, |w| {
+    /// Where the picture of the desktop belongs. It stays in place on the
+    /// screen while the window moves.
+    fn below(&self, ctx: &Context, r: Rect) -> Option<(TextureId, Rect)> {
+        let b = self.behind.as_ref()?;
+        let scale = ctx.pixels_per_point();
+        let at = ctx.input(|i| i.viewport().inner_rect);
+        let at = at.map_or(Vec2::ZERO, |w| {
             let own = (w.min.to_vec2() * scale).round();
             (vec2(b.origin[0] as f32, b.origin[1] as f32) - own) / scale
         });
         let size = b.size().map(|v| v as f32 / scale);
-        let area = Rect::from_min_size(r.min + at, size.into());
-        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+        Some((b.id, Rect::from_min_size(r.min + at, size.into())))
+    }
+    /// Paint the desktop under a panel. False without a picture of it.
+    pub fn desktop(&self, ui: &Ui, r: Rect) -> bool {
+        let Some((id, area)) = self.below(ui.ctx(), r) else {
+            return false;
+        };
         ui.painter().rect_filled(r, 0, self.pal.paper);
-        ui.painter().image(b.id, area, uv, Color32::WHITE);
+        ui.painter().image(id, area, WHOLE, Color32::WHITE);
         true
     }
+    /// The paper of the full window, with the desktop shining through it.
+    fn sheer(&mut self, ctx: &Context, r: Rect) -> Option<TextureId> {
+        let finish = self.finish();
+        let (id, area) = self.below(ctx, r).filter(|_| finish != Finish::Flat)?;
+        let c = self.clarity();
+        let look = Look {
+            bezel: 1.,
+            rim: 0.,
+            shadow: 0.,
+            tint: self.pal.paper,
+            least: 1. - 0.85 * c,
+            goal: if self.pal.dark {
+                0.14 + 0.1 * c
+            } else {
+                0.88 - 0.12 * c
+            },
+            level: 0,
+            ..self.look(1., 1.)
+        };
+        // Clears up softly once the first picture is there.
+        let age = self.shone.map_or(1., |t| t.elapsed().as_secs_f32() / 0.4);
+        if age < 1. {
+            ctx.request_repaint()
+        }
+        let tint = 1. + 2. * (1. - age).max(0.);
+        // Clear glass shows shapes, less clear glass only calm colours.
+        let passes = if self.settings.clarity < 85 {
+            HEAVY
+        } else {
+            LIGHT
+        };
+        let turn = self.behind.as_ref().map(|b| b.turn);
+        let floats = [area.min.x, area.min.y, r.width(), r.height(), c, tint];
+        let bits = floats.map(f32::to_bits);
+        let scale = ctx.pixels_per_point().to_bits();
+        let key = Id::new((
+            turn,
+            bits,
+            scale,
+            passes,
+            finish == Finish::Glass,
+            look.tint,
+        ));
+        let mut below = epaint::Mesh::with_texture(id);
+        below.add_rect_with_uv(area, WHOLE, Color32::WHITE);
+        let below = epaint::ClippedShape {
+            clip_rect: r,
+            shape: Shape::mesh(below),
+        };
+        let how = (&look, tint, finish);
+        let e = self.engine.as_mut()?;
+        Some(e.paper(ctx, vec![below], key.value(), passes, how))
+    }
     pub fn paper(&mut self, ui: &Ui, r: Rect) {
+        let sheer = self.sheer(ui.ctx(), r);
         let p = ui.painter();
-        if self.finish() != Finish::Flat && self.desktop(ui, r) {
-            self.capture(ui, 0, &[r]);
-            let c = self.clarity();
-            let look = Look {
-                bezel: 1.,
-                rim: 0.,
-                shadow: 0.,
-                tint: self.pal.paper,
-                least: 1. - 0.85 * c,
-                goal: if self.pal.dark {
-                    0.14 + 0.1 * c
-                } else {
-                    0.88 - 0.12 * c
-                },
-                level: 0,
-                ..self.look(1., 1.)
-            };
-            // Clears up softly once the first picture is there.
-            let age = self.shone.map_or(1., |t| t.elapsed().as_secs_f32() / 0.4);
-            if age < 1. {
-                ui.ctx().request_repaint()
-            }
-            let sheet = Blob::pane(r.expand(40.), 0.).tint(1. + 2. * (1. - age).max(0.));
-            pour(p, self.engine.as_ref(), self.finish(), &[sheet], &look);
+        if let Some(id) = sheer {
+            p.image(id, r, WHOLE, Color32::WHITE);
         } else {
             p.rect_filled(r, 0, self.pal.paper);
         }
