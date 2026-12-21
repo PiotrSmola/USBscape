@@ -244,7 +244,7 @@ impl Queue {
             }
             active -= 1;
             done += u64::from(n);
-            m.progress(u64::from(n), done)?;
+            m.progress(u64::from(n), done, p.bytes)?;
         }
     }
 }

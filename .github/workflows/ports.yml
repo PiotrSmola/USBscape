@@ -54,6 +54,7 @@ jobs:
           if test -d /sys/bus/usb/devices; then target/release/usbscape --self-test; fi
           mkdir -p dist/USBscape
           cp target/release/usbscape README.md LICENSE app/assets/OFL.txt dist/USBscape/
+          cp -R docs dist/USBscape/
           tar -C dist -czf USBscape-Linux-x64.tar.gz USBscape
           sha256sum USBscape-Linux-x64.tar.gz > SHA256SUMS
       - name: Build and verify universal macOS app
@@ -66,6 +67,7 @@ jobs:
           mkdir -p "$root/MacOS" "$root/Resources"
           cp packaging/Info.plist "$root/"
           cp README.md LICENSE app/assets/OFL.txt "$root/Resources/"
+          cp -R docs "$root/Resources/"
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/usbscape -output "$root/MacOS/usbscape"
           lipo "$root/MacOS/usbscape" -verify_arch arm64 x86_64
           codesign --force --sign - USBscape.app

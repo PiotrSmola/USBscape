@@ -108,7 +108,13 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             disk,
             total: stats.total_space(),
             free: stats.available_space(),
-            fs: string(&d, "FilesystemName").into(),
+            // diskutil may call FAT32 "MS-DOS FAT32". Keep the same file
+            // segment limit as Windows and Linux when checking large sticks.
+            fs: match string(&d, "FilesystemName") {
+                name if name.to_ascii_uppercase().ends_with("FAT32") => "FAT32",
+                name => name,
+            }
+            .into(),
             label: string(&d, "VolumeName").into(),
             sector: number(&d, "DeviceBlockSize").unwrap_or(512) as _,
             system: false,

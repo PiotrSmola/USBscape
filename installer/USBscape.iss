@@ -24,6 +24,7 @@ Source: "..\dist\USBscape.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\docs\usbscape-map-pl.png"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\USBscape"; Filename: "{app}\USBscape.exe"

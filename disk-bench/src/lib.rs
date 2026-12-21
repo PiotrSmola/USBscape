@@ -198,11 +198,17 @@ impl Meter<'_> {
             Ok(())
         }
     }
-    fn progress(&mut self, n: u64, total: u64) -> Result<(), Failure> {
+    fn progress(&mut self, n: u64, total: u64, pass_bytes: u64) -> Result<(), Failure> {
         self.check()?;
         let elapsed = self.last.elapsed().as_secs_f64();
         self.last_bytes += n;
-        if elapsed >= 0.25 {
+        // A fast drive can finish an entire pass before the first 250 ms tick.
+        // Use the whole pass as a single point without sampling a tiny tail
+        // after a longer pass (which would distort the chart).
+        let short_pass = self.last_bytes == total
+            && total == pass_bytes
+            && !matches!(self.phase, Phase::Prepare | Phase::Warmup);
+        if elapsed >= 0.25 || (short_pass && elapsed > 0.) {
             let sample = if matches!(self.phase, Phase::Prepare | Phase::Warmup) {
                 None
             } else {
@@ -429,6 +435,30 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn charts_include_passes_shorter_than_one_sample_period() {
+        let stop = AtomicBool::new(false);
+        let start = Instant::now() - Duration::from_millis(10);
+        let mut m = Meter {
+            stop: &stop,
+            send: &mut |_| {},
+            start,
+            last: start,
+            last_bytes: 0,
+            phase: Phase::Read,
+            job: Job::seq(false),
+            base: 0.,
+            weight: 1. / MIB as f32,
+            samples: vec![],
+        };
+        m.progress(MIB, MIB, MIB).unwrap();
+        assert_eq!(m.samples.len(), 1);
+        assert!(m.samples[0].mbs.is_finite() && m.samples[0].mbs > 0.);
+        m.begin(Phase::Warmup, Job::seq(false), 0., 0.);
+        m.progress(MIB, MIB, MIB).unwrap();
+        assert_eq!(m.samples.len(), 1);
+    }
+
     #[test]
     fn reserve_and_size() {
         assert_eq!(Profile::Quick.bytes(256 * MIB), Err(Failure::Space));

@@ -40,6 +40,7 @@ jobs:
           New-Item -ItemType Directory dist
           Copy-Item target/release/usbscape.exe dist/USBscape.exe
           Copy-Item LICENSE,app/assets/OFL.txt,README.md dist/
+          Copy-Item -Recurse docs dist/
           $test = Start-Process -FilePath "$pwd/dist/USBscape.exe" -ArgumentList '--self-test' -Wait -PassThru
           if ($test.ExitCode -ne 0) { throw "USBscape self-test failed ($($test.ExitCode))" }
           $hash = (Get-FileHash dist/USBscape.exe -Algorithm SHA256).Hash.ToLowerInvariant()

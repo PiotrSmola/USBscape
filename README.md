@@ -19,6 +19,15 @@ The Windows binaries are unsigned. The macOS app has a local ad hoc signature an
 
 ## First run
 
+To try the map without a USB device, open PowerShell in the extracted folder and run `.\USBscape.exe --demo`. Select the orange warning above the map to find the free port suggested for the flash drive. Switch to **Expert** to see port numbers and device identifiers. This mode uses sample data and disables storage tests and ejection. Close the demo and launch the executable normally to see your own hardware.
+
+<details>
+<summary>Preview the USB map and device inspector in Polish</summary>
+
+![Expert view of the demo USB tree, a slow flash drive on port 3 and the selected 10 Gb/s SSD](docs/usbscape-map-pl.png)
+
+</details>
+
 - On Windows, click the tray icon or press **Win+Shift+U**. The first launch opens a compact panel. Pin it to keep it visible. Use **Full map** for the complete window. Close the window to return to the tray and use **Quit** in the tray menu to exit. If the hotkey is taken, choose a different letter in Settings.
 - On Linux and macOS the application starts in the full window. Closing it exits. Tray integration, autostart, notifications and physical-disk read mode are Windows-specific.
 - Select **Settings → Language / Język → English** or **Polski**. Choose a theme and adjust glass effects or motion.

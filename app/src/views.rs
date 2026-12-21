@@ -1175,15 +1175,19 @@ fn chart(ui: &mut Ui, samples: &[Sample], speed: Speed, pal: Palette, magnify: b
     for s in samples.iter().step_by(stride) {
         let pt = point(s);
         let c = if s.write { pal.positive } else { BLUE };
-        if let Some(a) = prev {
+        if let Some((a, write)) = prev
+            && write == s.write
+        {
             p.add(Shape::convex_polygon(
                 vec![a, pt, pos2(pt.x, r.bottom()), pos2(a.x, r.bottom())],
                 c.gamma_multiply(0.13),
                 Stroke::NONE,
             ));
             p.line_segment([a, pt], Stroke::new(2.0_f32, c));
+        } else {
+            p.circle_filled(pt, 3., c);
         }
-        prev = Some(pt);
+        prev = Some((pt, s.write));
     }
     if magnify {
         crate::map::lens(ui, outer)

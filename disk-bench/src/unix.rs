@@ -140,7 +140,7 @@ impl Queue {
             for result in recv {
                 let n = result?;
                 total += n;
-                m.progress(n, total)?;
+                m.progress(n, total, p.bytes)?;
             }
             if total != p.bytes && p.deadline.is_none() {
                 return Err(Failure::Io("short transfer".into()));
