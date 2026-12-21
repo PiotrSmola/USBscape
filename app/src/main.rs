@@ -74,7 +74,6 @@ struct Place {
     #[cfg_attr(unix, allow(dead_code))]
     behind: Option<egui::ColorImage>,
 }
-#[derive(Default)]
 struct MapState {
     zoom: f32,
     pan: Vec2,
@@ -86,6 +85,8 @@ struct MapState {
     lens: bool,
     fit: bool,
     size: Vec2,
+    /// When the suggested port started to pulse.
+    pulse: Instant,
     /// Pan until the selection is visible.
     reveal: bool,
     /// Assistant panel closed by the user.
@@ -94,6 +95,28 @@ struct MapState {
     fresh: HashSet<String>,
     ghosts: Vec<(Pos2, String, Instant)>,
     seen: HashMap<String, (Pos2, String)>,
+}
+impl Default for MapState {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            pan: Vec2::ZERO,
+            folded: HashSet::new(),
+            empty_hidden: false,
+            internal: false,
+            disks: false,
+            filters: false,
+            lens: false,
+            fit: true,
+            size: Vec2::ZERO,
+            pulse: Instant::now(),
+            reveal: false,
+            quiet: false,
+            fresh: HashSet::new(),
+            ghosts: vec![],
+            seen: HashMap::new(),
+        }
+    }
 }
 #[derive(Clone, Default)]
 struct TestTarget {
@@ -231,11 +254,7 @@ impl App {
             technical: false,
             page: Page::Map,
             connections: false,
-            map: MapState {
-                zoom: 1.,
-                fit: true,
-                ..Default::default()
-            },
+            map: MapState::default(),
             case: false,
             bench: Bench::default(),
             cable: cable::State::default(),
@@ -351,7 +370,11 @@ impl App {
         for h in &mut Arc::make_mut(&mut self.snap).roots {
             walk(h, &self.details)
         }
-        self.advice = self.snap.advice(|k| self.power(k));
+        let advice = self.snap.advice(|k| self.power(k));
+        if self.advice != advice {
+            self.map.pulse = Instant::now();
+            self.advice = advice
+        }
         let level = self.level();
         if self.tray {
             platform::status(level)
@@ -805,6 +828,7 @@ impl App {
             .map(|(e, image)| e.upload(image));
         self.effects = platform::effects();
         self.surface = Some(surface);
+        self.map.pulse = Instant::now();
         self.opened = Instant::now();
         self.focused = false;
         self.frame_ms = 0.;

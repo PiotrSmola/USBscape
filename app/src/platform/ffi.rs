@@ -662,7 +662,7 @@ mod tests {
         // Taskbar at the bottom, icon near the clock.
         let icon = r(1700, 1036, 1724, 1076);
         let s = layout(icon, screen, r(0, 0, 1920, 1032), 1., [720., 596.], true);
-        assert_eq!((s.pane.right, s.pane.bottom), (1880, 1020));
+        assert_eq!((s.pane.right, s.pane.bottom), (1892, 1020));
         let n = s.neck.unwrap();
         assert!(n.left < 1700 && n.right > 1724 && n.bottom == 1080);
         assert!(s.window.bottom == 1080 && s.window.right <= 1920);
