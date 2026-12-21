@@ -229,10 +229,19 @@ pub fn speed_bar(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette) {
     }
 }
 /// A text field that is only a line until it is used.
-pub fn field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str, pal: Palette) -> Response {
+/// `id` is fixed, so the field keeps its focus when the page around it changes.
+pub fn field(
+    ui: &mut Ui,
+    id: &str,
+    r: Rect,
+    value: &mut String,
+    hint: &str,
+    pal: Palette,
+) -> Response {
     let res = ui.put(
         r,
         TextEdit::singleline(value)
+            .id(Id::new(id))
             .frame(false)
             .char_limit(64)
             .vertical_align(Align::Center)
@@ -252,11 +261,14 @@ pub fn field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str, pal: Palette)
 pub fn scroll(ui: &mut Ui, id: &str, r: Rect, draw: impl FnOnce(&mut Ui, Rect) -> f32) {
     // The bar runs beside the content, not over it.
     let wide = Rect::from_min_max(r.min, r.max + vec2(14., 0.));
+    // Content may pass under the toolbar, the bar may not.
+    let bar = wide.with_min_y(wide.top().max(84.));
     let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(wide));
     child.set_clip_rect(r.expand2(vec2(48., 0.)).intersect(ui.clip_rect()));
     ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink(false)
+        .scroll_bar_rect(bar)
         .show(&mut child, |ui| {
             let origin = ui.max_rect().min;
             let area = Rect::from_min_size(origin, vec2(r.width(), r.height()));

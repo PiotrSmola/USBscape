@@ -145,15 +145,16 @@ impl App {
                 rows.push((l.t("Serial port", "Port szeregowy"), com.into()));
             }
             if let Some(h) = &d.hub {
-                let used: u32 = h
+                let known: Vec<u32> = h
                     .ports
                     .iter()
-                    .filter_map(|p| self.power(&p.key))
-                    .map(u32::from)
-                    .sum();
-                let of = l.t("of", "z");
-                let what = l.t("Power used by devices", "Prąd dla urządzeń");
-                rows.push((what, format!("{used} {of} {} mA", h.budget())));
+                    .filter_map(|p| self.power(&p.key).map(u32::from))
+                    .collect();
+                if !known.is_empty() {
+                    let (used, of) = (known.iter().sum::<u32>(), l.t("of", "z"));
+                    let what = l.t("Power used by devices", "Prąd dla urządzeń");
+                    rows.push((what, format!("{used} {of} {} mA", h.budget())));
+                }
             } else if let Some(ma) = self.power(&port.key) {
                 rows.push((l.t("Power draw", "Pobór prądu"), format!("{ma} mA")));
             }
@@ -214,7 +215,7 @@ impl App {
         );
         let hint = l.t("for example: front, monitor", "na przykład: przód, monitor");
         let area = rect(r.left(), y + 20., r.width() - 8., 28.);
-        let res = field(ui, area, &mut self.label, hint, pal);
+        let res = field(ui, "port-name", area, &mut self.label, hint, pal);
         if res.lost_focus() {
             let old = self.labels.get(&port.key).cloned().unwrap_or_default();
             let name = self.label.trim().to_owned();

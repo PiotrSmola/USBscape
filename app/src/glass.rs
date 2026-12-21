@@ -61,6 +61,8 @@ pub struct Look {
     pub rim: f32,
     /// Which scene to sample: 0 is below all glass, 1 includes it.
     pub level: usize,
+    /// No shadow from this height down, for a panel above the taskbar.
+    pub floor: f32,
 }
 
 #[repr(C)]
@@ -71,6 +73,7 @@ struct Params {
     tint: [f32; 4],
     rects: [[f32; 4]; SHAPES],
     opts: [[f32; 4]; SHAPES],
+    more: [f32; 4],
 }
 struct Scene {
     size: [u32; 2],
@@ -397,6 +400,7 @@ impl Engine {
             tint: [0., 0., 0., look.rim],
             rects: [[0.; 4]; SHAPES],
             opts: [[0., 1., 0., 0.]; SHAPES],
+            more: [look.floor, 0., 0., 0.],
         };
         for (out, v) in data.tint.iter_mut().zip(&look.tint.to_array()[..3]) {
             *out = f32::from(*v) / 255.;

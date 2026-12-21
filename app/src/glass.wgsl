@@ -7,6 +7,7 @@ struct Params {
     tint: vec4<f32>,   // rgb, rim strength
     box: array<vec4<f32>, 6>, // centre, half size
     opt: array<vec4<f32>, 6>, // corner radius, zoom, tint amount, blur amount
+    more: vec4<f32>,   // y where the shadow has to end
 }
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -45,7 +46,8 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let d = field(p);
     let cover = clamp(0.5 - d * u.screen.z, 0.0, 1.0);
     let below = max(field(p - vec2<f32>(0.0, 9.0)) + 4.0, 0.0);
-    let shadow = u.look.w * exp(-below * below / 900.0) * (1.0 - cover);
+    let room = 1.0 - smoothstep(u.more.x - 12.0, u.more.x, p.y);
+    let shadow = u.look.w * exp(-below * below / 900.0) * (1.0 - cover) * room;
     if (cover == 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, shadow);
     }

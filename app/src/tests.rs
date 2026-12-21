@@ -179,6 +179,47 @@ fn a_test_needs_consent_and_then_shows_a_verdict() {
     assert!(rig.find("Zapisz jako CSV").is_some());
 }
 #[test]
+fn a_confirmation_never_carries_over_to_another_visit() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    rig.click("Test speed");
+    rig.click("Test again");
+    rig.click("This is the right drive");
+    assert!(rig.app.bench.consent.as_ref().unwrap().checked);
+    let other = rig.app.snap.volumes()[0].0.key.clone();
+    rig.app.open_test(&other);
+    assert!(rig.app.bench.consent.is_none());
+    rig.settle();
+    rig.click("Test again");
+    assert!(rig.app.bench.consent.is_some());
+    rig.app.detach();
+    assert!(rig.app.bench.consent.is_none());
+}
+#[test]
+fn search_keeps_the_focus_while_the_page_changes() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    rig.click("Speed test");
+    rig.settle();
+    rig.click_at(pos2(260., 42.));
+    for c in ["s", "s", "d"] {
+        rig.frame(vec![Event::Text(c.into())]);
+        rig.frame(vec![]);
+    }
+    assert_eq!((rig.app.search.as_str(), rig.app.page), ("ssd", Page::Map));
+}
+#[test]
+fn quitting_waits_for_the_test_and_ignores_other_wishes() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    let stop = Arc::new(AtomicBool::new(false));
+    rig.app.bench.active = Some((TestTarget::default(), stop.clone()));
+    rig.app.act(Action::Quit);
+    assert!(stop.load(Ordering::Relaxed));
+    rig.app.act(Action::Map);
+    assert_eq!(rig.app.want, None);
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert!(!rig.shapes.is_empty());
+}
+#[test]
 fn escape_closes_one_thing_at_a_time() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
     rig.click("Test speed");
@@ -217,11 +258,11 @@ fn panel_and_toast_open_the_window() {
             size: vec2(768., 684.),
             pane: Rect::from_min_size(
                 pos2(24., 24.),
-                if surface == Surface::Panel {
-                    vec2(720., 596.)
+                Vec2::from(if surface == Surface::Panel {
+                    PANEL
                 } else {
-                    vec2(392., 180.)
-                },
+                    TOAST
+                }),
             ),
             icon: None,
             behind: None,
@@ -297,7 +338,7 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 14] = [
+    let views: [(&str, Vec2, Prepare); 15] = [
         ("map", vec2(1440., 900.), |_| {}),
         ("map-assistant", vec2(1440., 900.), |r| r.app.select.clear()),
         ("map-small", vec2(960., 620.), |_| {}),
@@ -310,6 +351,12 @@ fn render_every_view() {
         }),
         ("technical", vec2(1440., 900.), |r| r.app.technical = true),
         ("bench", vec2(1440., 900.), |r| r.click("Testuj prędkość")),
+        ("bench-small", vec2(1024., 768.), |r| {
+            let slow = r.app.advice[0].subject().to_owned();
+            r.app.select(&slow);
+            r.frames(3, vec![]);
+            r.click("Testuj prędkość")
+        }),
         ("consent", vec2(1440., 900.), |r| {
             r.app.page = Page::Bench;
             r.settle();
@@ -396,11 +443,7 @@ fn render_every_view() {
 }
 fn platform_place(surface: Surface) -> Place {
     let panel = surface == Surface::Panel;
-    let pane = if panel {
-        vec2(720., 596.)
-    } else {
-        vec2(392., 180.)
-    };
+    let pane = Vec2::from(if panel { PANEL } else { TOAST });
     let icon = Rect::from_center_size(pos2(554., 660.), vec2(32., 40.));
     Place {
         size: pane + vec2(48., if panel { 88. } else { 48. }),

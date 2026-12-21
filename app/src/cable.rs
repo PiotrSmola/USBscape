@@ -8,6 +8,8 @@ pub struct State {
     pub name: String,
     /// The running test belongs to a cable.
     pub running: bool,
+    /// The compared device. It is unplugged while the user swaps cables.
+    device: String,
 }
 #[derive(Debug, PartialEq)]
 pub enum Finding {
@@ -29,6 +31,14 @@ pub fn judge(c: &Cable, all: &[&Cable]) -> Finding {
         s if s < c.max_speed => Finding::Suspect,
         _ => Finding::Full,
     }
+}
+/// Two results from one port with the same link speed.
+fn same_link(all: &[&Cable]) -> bool {
+    all.iter().enumerate().any(|(i, a)| {
+        all[i + 1..]
+            .iter()
+            .any(|b| a.port == b.port && a.speed == b.speed)
+    })
 }
 impl App {
     fn cable_target(&self) -> Option<(String, String)> {
@@ -88,12 +98,12 @@ impl App {
         self.cable.name.clear();
     }
     /// The drive came back, presumably on another cable.
-    pub fn cable_scan(&mut self, added: &[String]) {
+    pub fn cable_scan<'a>(&mut self, keys: impl Iterator<Item = &'a String>) {
         if !self.bench.cables || self.surface != Some(Surface::Window) {
             return;
         }
         let snap = self.snap.clone();
-        for d in added.iter().filter_map(|k| snap.find(k)?.device.as_ref()) {
+        for d in keys.filter_map(|k| snap.find(k)?.device.as_ref()) {
             let known = self.cables.iter().any(|c| c.device == d.key());
             if let Some(v) = d.id.volumes.first().filter(|_| known) {
                 self.bench.target = v.guid.clone();
@@ -115,7 +125,7 @@ impl App {
             .map(|t| self.cable_name(&t.0))
             .unwrap_or_default();
         let area = rect(r.left(), y + 11., r.width() - 6., 30.);
-        field(ui, area, &mut self.cable.name, &hint, pal);
+        field(ui, "cable-name", area, &mut self.cable.name, &hint, pal);
         y += 66.;
         for (i, s) in [
             l.t(
@@ -153,7 +163,10 @@ impl App {
     }
     pub fn cable_view(&mut self, ui: &mut Ui, r: Rect) {
         let (l, pal) = (self.lang, self.pal);
-        let target = self.cable_target();
+        if let Some((device, _)) = self.cable_target() {
+            self.cable.device = device
+        }
+        let device = self.cable.device.clone();
         let tall = r.height();
         scroll(ui, "cables", r, |ui, r| {
             let p = ui.painter().clone();
@@ -164,7 +177,7 @@ impl App {
             let all: Vec<Cable> = self
                 .cables
                 .iter()
-                .filter(|c| target.as_ref().is_some_and(|t| t.0 == c.device))
+                .filter(|c| c.device == device)
                 .cloned()
                 .collect();
             let refs: Vec<_> = all.iter().collect();
@@ -185,7 +198,7 @@ impl App {
                         .into(),
                     color: pal.warn,
                 }
-            } else if all.len() > 1 {
+            } else if same_link(&refs) {
                 bench::Verdict {
                     word: l.t("No difference.", "Bez różnicy.").into(),
                     line: l.t("The cables reach the same link speed.", "Kable dają tę samą prędkość łącza.").into(),
@@ -196,6 +209,20 @@ impl App {
                         )
                         .into(),
                     color: pal.good,
+                }
+            } else if all.len() > 1 {
+                bench::Verdict {
+                    word: l.t("Not comparable.", "Nie da się porównać.").into(),
+                    line: l
+                        .t("These results come from different ports.", "Te wyniki są z różnych portów.")
+                        .into(),
+                    why: l
+                        .t(
+                            "Measure both cables in one port. Otherwise the port can make the difference.",
+                            "Zmierz oba kable w jednym porcie. Inaczej różnicę może robić sam port.",
+                        )
+                        .into(),
+                    color: pal.ink,
                 }
             } else {
                 bench::Verdict {
@@ -308,5 +335,6 @@ mod tests {
         assert_eq!(judge(&fast, &[&fast, &slow]), Finding::Full);
         let elsewhere = cable("2", Speed::Plus);
         assert_eq!(judge(&slow, &[&elsewhere, &slow]), Finding::Suspect);
+        assert!(!same_link(&[&elsewhere, &slow]) && same_link(&[&slow, &fast, &slow]));
     }
 }

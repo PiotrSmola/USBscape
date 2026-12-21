@@ -96,12 +96,8 @@ impl App {
                 let w = text(&p, at, "Win + Shift +", 13.5, false, pal.ink);
                 let area = rect(at.x + w + 10., at.y - 15., 26., 28.);
                 let mut key = self.settings.hotkey.clone();
-                field(ui, area, &mut key, "U", pal);
-                // Keep only the last letter, and allow an empty field.
-                let key = key.chars().rfind(char::is_ascii_alphabetic);
-                self.settings.hotkey = key
-                    .map(|c| c.to_ascii_uppercase().into())
-                    .unwrap_or_default();
+                field(ui, "shortcut", area, &mut key, "U", pal);
+                self.settings.hotkey = one_letter(&key, &self.settings.hotkey);
             }
             let at = line(&mut y, l.t("Ports on the case", "Porty na obudowie"));
             let s = l.t("Show the layout", "Pokaż rozmieszczenie");
@@ -206,5 +202,25 @@ impl App {
             }
         }
         case.bottom() + 24.
+    }
+}
+/// The letter typed next to the old one replaces it. The field may be empty.
+fn one_letter(typed: &str, old: &str) -> String {
+    let typed = typed.to_ascii_uppercase();
+    let mut letters = typed.chars().filter(char::is_ascii_alphabetic);
+    letters
+        .clone()
+        .find(|c| !old.contains(*c))
+        .or_else(|| letters.next())
+        .map(String::from)
+        .unwrap_or_default()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shortcut_takes_the_new_letter_on_either_side() {
+        for (typed, key) in [("Ua", "A"), ("aU", "A"), ("U", "U"), ("U1", "U"), ("", "")] {
+            assert_eq!(super::one_letter(typed, "U"), key);
+        }
     }
 }

@@ -77,7 +77,11 @@ impl App {
             blobs.push(clear(Blob::pane(drop, 25.)));
         }
         let p = ui.painter().clone();
-        self.pour(&p, &blobs, 22., 34.);
+        let look = Look {
+            floor: place.pane.bottom() + 12.,
+            ..self.look(22., 34.)
+        };
+        pour(&p, self.engine.as_ref(), self.finish(), &blobs, &look);
         // A click next to the glass closes the panel, as with system flyouts.
         let outside = ui.interact(window, Id::new("outside"), Sense::click());
         ui.interact(now, Id::new("pane"), Sense::click_and_drag());

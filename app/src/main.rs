@@ -63,6 +63,9 @@ enum Action {
     Quit,
     KeyError,
 }
+/// Sizes of the panel and the toast in points.
+const PANEL: [f32; 2] = [720., 596.];
+const TOAST: [f32; 2] = [392., 204.];
 /// Where the system put a panel or toast, in points from the window corner.
 #[derive(Clone)]
 struct Place {
@@ -211,6 +214,8 @@ struct App {
     window_size: Option<Vec2>,
     pinned: bool,
     quit: bool,
+    /// Bring the open window to the front.
+    raise: bool,
     opened: Instant,
     closed: Option<Instant>,
     focused: bool,
@@ -269,6 +274,7 @@ impl App {
             window_size: None,
             pinned: false,
             quit: false,
+            raise: false,
             opened: Instant::now(),
             closed: None,
             focused: false,
@@ -331,7 +337,18 @@ impl App {
             .get(key)
             .map(|l| l.name.clone())
             .unwrap_or_default();
-        self.ask_details(key);
+        self.ask_selected();
+    }
+    /// The selected device, and for a hub also what draws power from it.
+    fn ask_selected(&self) {
+        self.ask_details(&self.select);
+        let hub = self
+            .snap
+            .find(&self.select)
+            .and_then(|p| p.device.as_ref()?.hub.as_ref());
+        for child in hub.into_iter().flat_map(|h| &h.ports) {
+            self.ask_details(&child.key)
+        }
     }
     fn ask_details(&self, key: &str) {
         if let Some(p) = self.snap.find(key)
@@ -433,6 +450,7 @@ impl App {
         if gone && diff.removed.contains(&self.select) || self.snap.find(&self.select).is_none() {
             self.select.clear()
         }
+        self.ask_selected();
         if self.surface == Some(Surface::Panel) {
             self.pick()
         }
@@ -450,7 +468,8 @@ impl App {
             self.bench.consent = None;
             self.bench.error = Some(Failure::Changed)
         }
-        self.cable_scan(&diff.added);
+        // A volume can be mounted some time after its drive appears.
+        self.cable_scan(diff.added.iter().chain(&diff.changed));
         if !first {
             self.announce(&diff)
         }
@@ -561,7 +580,8 @@ impl App {
         if let Some(t) = found
             && self.tray
             && matches!(self.surface, None | Some(Surface::Toast))
-            && self.want != Some(Surface::Panel)
+            && matches!(self.want, None | Some(Surface::Toast))
+            && !self.quit
             && platform::accepts_toast()
         {
             self.toast = Some(t);
@@ -649,7 +669,16 @@ impl App {
             Msg::Do(a) => self.act(a),
         }
     }
+    /// Open the full window, or bring it back from behind others.
+    fn open_window(&mut self, page: Page) {
+        self.page = page;
+        self.want = Some(Surface::Window);
+        self.raise = true;
+    }
     fn act(&mut self, a: Action) {
+        if self.quit {
+            return;
+        }
         match a {
             Action::Toggle => {
                 // The click that opens the panel again also took its focus away.
@@ -662,14 +691,8 @@ impl App {
                     self.want = Some(Surface::Panel)
                 }
             }
-            Action::Map => {
-                self.page = Page::Map;
-                self.want = Some(Surface::Window)
-            }
-            Action::Settings => {
-                self.page = Page::Settings;
-                self.want = Some(Surface::Window)
-            }
+            Action::Map => self.open_window(Page::Map),
+            Action::Settings => self.open_window(Page::Settings),
             Action::Test => {
                 let key = self.recent.clone();
                 self.open_test(&key)
@@ -696,6 +719,8 @@ impl App {
         })
     }
     fn open_test(&mut self, key: &str) {
+        // A confirmation belongs to one drive and one visit.
+        self.bench.consent = None;
         if self.bench.active.is_none() {
             let volume = self
                 .snap
@@ -708,8 +733,7 @@ impl App {
             self.bench.error = None;
         }
         self.bench.cables = false;
-        self.page = Page::Bench;
-        self.want = Some(Surface::Window);
+        self.open_window(Page::Bench);
     }
     fn can_eject(&self, d: &usb_core::Device) -> bool {
         (!self.replay || self.demo)
@@ -802,11 +826,8 @@ impl App {
             }
             // Keep the GPU device for a moment so that reopening is instant.
             let msg = match gpu {
-                Some(_) => self.inbox.recv_timeout(Duration::from_secs(30)),
-                None => self
-                    .inbox
-                    .recv()
-                    .map_err(|_| RecvTimeoutError::Disconnected),
+                Some(_) => platform::wait(&self.inbox, Some(Duration::from_secs(30))),
+                None => platform::wait(&self.inbox, None),
             };
             match msg {
                 Ok(m) => self.receive(m),
@@ -820,6 +841,9 @@ impl App {
     }
     fn attach(&mut self, cc: &eframe::CreationContext<'_>, surface: Surface) {
         theme::fonts(&cc.egui_ctx);
+        // A slow computer can need a second between press and release.
+        cc.egui_ctx
+            .options_mut(|o| o.input_options.max_click_duration = 5.);
         self.engine = cc.wgpu_render_state.as_ref().map(Engine::new);
         self.behind = self
             .engine
@@ -851,6 +875,7 @@ impl App {
         self.place = None;
         self.surface = None;
         self.pinned = false;
+        self.bench.consent = None;
         self.closed = Some(Instant::now());
     }
     fn frame(&mut self, ctx: &Context) {
@@ -869,10 +894,24 @@ impl App {
             if self.quit && self.bench.active.is_some() {
                 ctx.send_viewport_cmd(Cmd::CancelClose);
                 ctx.request_repaint_after(Duration::from_millis(100));
+                let text = self.lang.t(
+                    "Stopping the test and removing its file…",
+                    "Zatrzymuję test i usuwam jego plik…",
+                );
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(self.pal.paper))
+                    .show(ctx, |ui| {
+                        let at = ui.max_rect().center();
+                        theme::centered(ui.painter(), at, text, 19.5, true, self.pal.ink)
+                    });
             } else {
                 ctx.send_viewport_cmd(Cmd::Close);
             }
             return;
+        }
+        if std::mem::take(&mut self.raise) && self.surface == Some(Surface::Window) {
+            ctx.send_viewport_cmd(Cmd::Minimized(false));
+            ctx.send_viewport_cmd(Cmd::Focus);
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.escape()
@@ -1024,6 +1063,7 @@ fn self_test() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    platform::prepare();
     if arg("--self-test") {
         return self_test();
     }
@@ -1107,10 +1147,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         app.saved = app.settings.clone();
     }
-    run(Rc::new(RefCell::new(app)))
+    let done = run(Rc::new(RefCell::new(app)));
+    platform::stop();
+    done
 }
 fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
     let mut gpu = None;
+    let mut failed = false;
     loop {
         let Some(surface) = app.borrow_mut().next(&mut gpu) else {
             return Ok(());
@@ -1128,9 +1171,11 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
                 .with_always_on_top()
                 .with_active(surface == Surface::Panel)
         } else {
+            // Small or strongly scaled screens cannot hold the usual minimum.
+            let room = platform::room();
             let size = app.borrow().window_size.unwrap_or(vec2(1360., 850.));
-            view.with_inner_size(size)
-                .with_min_inner_size([960., 620.])
+            view.with_inner_size(size.min(room))
+                .with_min_inner_size(vec2(960., 620.).min(room))
                 .with_clamp_size_to_monitor_size(true)
                 .with_decorations(!cfg!(windows))
         };
@@ -1143,7 +1188,7 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
         };
         app.borrow_mut().place = place;
         let shared = app.clone();
-        eframe::run_native(
+        let result = eframe::run_native(
             "USBscape",
             options,
             Box::new(move |cc| {
@@ -1153,12 +1198,30 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
                 drop(app);
                 Ok(Box::new(View(shared)))
             }),
-        )?;
+        );
         let mut app = app.borrow_mut();
         // The window can also be destroyed by the system.
-        if app.want == app.surface {
-            app.want = None
+        if result.is_ok() && app.want == app.surface {
+            app.want = None;
+            if !app.tray {
+                app.leave()
+            }
         }
         app.detach();
+        match result {
+            Ok(()) => failed = false,
+            // The kept GPU device may be the reason, so try once without it.
+            Err(_) if !failed => {
+                failed = true;
+                gpu = None;
+            }
+            // The tray and a running test go on without a window.
+            Err(e) if app.tray => {
+                failed = false;
+                app.want = None;
+                app.trouble(e)
+            }
+            Err(e) => return Err(e.into()),
+        }
     }
 }
