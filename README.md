@@ -34,7 +34,7 @@ On Windows the app also lives in the tray. Click the icon or press **Win+Shift+U
 
 ![Tray panel over a colourful desktop](docs/usbscape-panel-pl.png)
 
-Glass is chosen automatically: full refraction, frosted on battery or a slow GPU, and solid without a GPU. Change it in **Settings**. The backdrop of the tray panel is a still picture taken when it opens.
+**Glass.** On Windows 10 version 2004 and later the desktop shines through the panel, notifications and the full window, live and refracted at the edges. The first start asks how clear it should be. Change it with **Settings → Transparency**, where 0% is solid. While the window is transparent, recordings and screen sharing leave it out. Print Screen and Win+Shift+S still catch it. On battery or a slow GPU the glass turns to a frosted version, without a GPU to solid panels. On Linux and macOS only the panes inside the window are glass.
 
 ## Storage tests
 
