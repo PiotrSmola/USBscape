@@ -158,7 +158,7 @@ Alive $p
 # Opening again and again must not pile up memory.
 foreach ($i in 1..6) {
   Hotkey
-  [void](Find $p "Otwórz pełną aplikację")
+  [void](Find $p "Uruchamiaj z systemem")
   Start-Sleep 1
   Hotkey
   Until "panel closes again" 10 { -not (Windows $p) } | Out-Null
