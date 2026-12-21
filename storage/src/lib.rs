@@ -12,6 +12,10 @@ use usb_core::Speed;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const HISTORY: TableDefinition<u64, &str> = TableDefinition::new("bench_v1");
+const EVENTS: TableDefinition<u64, &str> = TableDefinition::new("events_v1");
+const CABLES: TableDefinition<u64, &str> = TableDefinition::new("cables_v1");
+/// Oldest connection events are dropped beyond this.
+const KEEP: u64 = 4000;
 const LABELS: TableDefinition<&str, &str> = TableDefinition::new("ports_v1");
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum Theme {
@@ -70,6 +74,46 @@ pub struct Record {
     pub speed: Speed,
     pub result: Report,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Change {
+    #[default]
+    Connected,
+    Disconnected,
+    /// The device stayed, but its link speed or status is different.
+    Changed,
+}
+/// One line of the connection log.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub timestamp: u64,
+    pub change: Change,
+    pub device: String,
+    pub name: String,
+    pub port: String,
+    pub speed: Speed,
+    pub failed: bool,
+}
+/// How often a device vanished since a moment. Several times an hour is a loose
+/// socket, a bad cable or too little power rather than a person unplugging it.
+pub fn dropouts(events: &[Event], device: &str, since: u64) -> usize {
+    events
+        .iter()
+        .filter(|e| e.change == Change::Disconnected && e.device == device && e.timestamp >= since)
+        .count()
+}
+/// What one cable achieved with a given device.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Cable {
+    pub timestamp: u64,
+    pub label: String,
+    pub device: String,
+    pub name: String,
+    pub port: String,
+    pub speed: Speed,
+    pub max_speed: Speed,
+    pub read: Option<f64>,
+    pub write: Option<f64>,
+}
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -119,6 +163,8 @@ impl Store {
         let txn = db.begin_write()?;
         txn.open_table(HISTORY)?;
         txn.open_table(LABELS)?;
+        txn.open_table(EVENTS)?;
+        txn.open_table(CABLES)?;
         txn.commit()?;
         Ok(Self { db, dir })
     }
@@ -177,13 +223,54 @@ impl Store {
         Ok(())
     }
     pub fn history(&self) -> Result<Vec<Record>> {
+        self.rows(HISTORY)
+    }
+    /// Append in order and trim the tail.
+    pub fn record(&self, events: &[Event]) -> Result<()> {
+        let tx = self.db.begin_write()?;
+        {
+            let mut table = tx.open_table(EVENTS)?;
+            let mut next = table.last()?.map_or(0, |(k, _)| k.value() + 1);
+            for e in events {
+                table.insert(next, serde_json::to_string(e)?.as_str())?;
+                next += 1;
+            }
+            if next > KEEP {
+                table.retain_in(..next - KEEP, |_, _| false)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// Newest first.
+    pub fn events(&self) -> Result<Vec<Event>> {
+        self.rows(EVENTS)
+    }
+    pub fn add_cable(&self, c: &Cable) -> Result<()> {
+        let tx = self.db.begin_write()?;
+        tx.open_table(CABLES)?
+            .insert(c.timestamp, serde_json::to_string(c)?.as_str())?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn remove_cable(&self, timestamp: u64) -> Result<()> {
+        let tx = self.db.begin_write()?;
+        tx.open_table(CABLES)?.remove(timestamp)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn cables(&self) -> Result<Vec<Cable>> {
+        self.rows(CABLES)
+    }
+    fn rows<T: serde::de::DeserializeOwned>(
+        &self,
+        table: TableDefinition<u64, &str>,
+    ) -> Result<Vec<T>> {
         let tx = self.db.begin_read()?;
-        let table = tx.open_table(HISTORY)?;
+        let table = tx.open_table(table)?;
         let mut out = Vec::new();
         for row in table.iter()?.rev() {
-            if let Ok(r) = serde_json::from_str(row?.1.value()) {
-                out.push(r);
-            }
+            out.extend(serde_json::from_str(row?.1.value()));
         }
         Ok(out)
     }
@@ -201,6 +288,38 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn connection_log_is_bounded_and_counts_dropouts() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Store::open(d.path().to_owned()).unwrap();
+        let event = |timestamp, change| Event {
+            timestamp,
+            change,
+            device: "disk".into(),
+            ..Default::default()
+        };
+        // Same millisecond must not overwrite the earlier entry.
+        db.record(&[event(5, Change::Disconnected), event(5, Change::Connected)])
+            .unwrap();
+        db.record(&[event(9, Change::Disconnected)]).unwrap();
+        let log = db.events().unwrap();
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].timestamp, 9);
+        assert_eq!(dropouts(&log, "disk", 0), 2);
+        assert_eq!(dropouts(&log, "disk", 6), 1);
+        assert_eq!(dropouts(&log, "mouse", 0), 0);
+        let many: Vec<_> = (0..KEEP + 7).map(|t| event(t, Change::Changed)).collect();
+        db.record(&many).unwrap();
+        assert_eq!(db.events().unwrap().len(), KEEP as usize);
+        let cable = |timestamp| Cable {
+            timestamp,
+            ..Default::default()
+        };
+        db.add_cable(&cable(1)).unwrap();
+        db.add_cable(&cable(2)).unwrap();
+        db.remove_cable(1).unwrap();
+        assert_eq!(db.cables().unwrap()[0].timestamp, 2);
+    }
     #[test]
     fn reopen_and_recover() {
         let d = tempfile::tempdir().unwrap();

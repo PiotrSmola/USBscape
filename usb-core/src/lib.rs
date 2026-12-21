@@ -1,14 +1,18 @@
 //! Transport-independent USB topology, IOCTL decoding and capture playback.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+mod advice;
 #[cfg(windows)]
 mod ffi;
-#[cfg(windows)]
-pub use ffi::{capture, details, eject, volume_info, watch};
+mod kind;
 #[cfg(unix)]
 mod unix;
+pub use advice::Advice;
+#[cfg(windows)]
+pub use ffi::{capture, details, eject, holders, volume_info, watch};
+pub use kind::Kind;
 #[cfg(unix)]
-pub use unix::{capture, details, eject, volume_info, watch};
+pub use unix::{capture, details, eject, holders, volume_info, watch};
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Speed {
@@ -82,6 +86,9 @@ pub struct Identity {
     pub driver: String,
     pub problem: u32,
     pub interfaces: Vec<String>,
+    /// Class, subclass and protocol of each interface, where known.
+    #[serde(default)]
+    pub codes: Vec<[u8; 3]>,
     pub volumes: Vec<Volume>,
     pub disks: Vec<u32>,
 }
@@ -258,6 +265,8 @@ pub struct RawPort {
     pub connection: Vec<u8>,
     pub v2: Vec<u8>,
     pub connector: Vec<u8>,
+    #[serde(default)]
+    pub plus: Vec<u8>,
     pub id: Identity,
     pub child: Option<RawHub>,
     pub error: Option<u32>,
@@ -269,6 +278,9 @@ pub struct Details {
     pub product: String,
     pub manufacturer: String,
     pub power_ma: Option<u16>,
+    /// Fastest link the device advertises in its BOS descriptor.
+    #[serde(default)]
+    pub max_speed: Option<Speed>,
 }
 pub(crate) fn word(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?))
@@ -324,11 +336,162 @@ pub fn speeds(ex: u8, flags: u32, bcd: u16) -> (Speed, Speed) {
     };
     (actual, actual.max(max))
 }
+/// Bits per second of one lane from a sublink speed attribute (USB 3.2, 9.6.2.5).
+fn lane_rate(attr: u32) -> u64 {
+    u64::from(attr >> 16) * 1000u64.pow(attr >> 4 & 3)
+}
+fn by_rate(bits: u64) -> Option<Speed> {
+    match bits {
+        20_000_000_000.. => Some(Speed::Dual),
+        10_000_000_000.. => Some(Speed::Plus),
+        5_000_000_000.. => Some(Speed::Super),
+        _ => None,
+    }
+}
+/// USB_NODE_CONNECTION_SUPERSPEEDPLUS_INFORMATION. Lane counts are zero-based.
+fn plus_speed(b: &[u8]) -> Option<Speed> {
+    let lanes = u64::from(dword(b, 12)?) + 1;
+    if lanes > 2 {
+        return None;
+    }
+    by_rate(lane_rate(dword(b, 8)?) * lanes)
+}
+/// Fastest SuperSpeedPlus rate in a Binary Object Store descriptor.
+pub fn bos_speed(b: &[u8]) -> Option<Speed> {
+    if b.get(1) != Some(&15) {
+        return None;
+    }
+    let mut at = usize::from(*b.first()?);
+    let mut best = None;
+    while let Some(&n) = b.get(at).filter(|n| **n >= 3) {
+        let Some(cap) = b.get(at..at + usize::from(n)) else {
+            break;
+        };
+        let speed = match (cap[1], cap[2]) {
+            // SuperSpeed USB capability, SuperSpeedPlus capability
+            (16, 3) => Some(Speed::Super),
+            (16, 10) => (12..cap.len())
+                .step_by(4)
+                .filter_map(|i| by_rate(lane_rate(dword(cap, i)?)))
+                .max(),
+            _ => None,
+        };
+        best = best.max(speed);
+        at += usize::from(n);
+    }
+    best
+}
 fn normalized(path: &str) -> String {
     path.trim_start_matches(r"\\.\")
         .trim_start_matches(r"\\?\")
         .trim_start_matches(r"\??\")
         .to_ascii_uppercase()
+}
+/// Combine the USB 2 and USB 3 halves of one physical socket. `a` owns the key,
+/// so labels survive replugging at another speed. Two unrelated devices on the
+/// halves mean the pairing information is wrong; both ports are kept then.
+fn join(mut a: Port, mut b: Port) -> Result<Port, Box<(Port, Port)>> {
+    match (&mut a.device, &mut b.device) {
+        (Some(x), Some(y)) => {
+            let (Some(p), Some(q)) = (&mut x.hub, &mut y.hub) else {
+                return Err(Box::new((a, b)));
+            };
+            // A USB 3 hub is two hubs in one case. Its sockets share numbers.
+            let mut fast = std::mem::take(&mut q.ports);
+            let slow = std::mem::take(&mut p.ports);
+            let mut ports = Vec::new();
+            for s in slow {
+                match fast.iter().position(|f| f.number == s.number) {
+                    Some(i) => match join(s, fast.remove(i)) {
+                        Ok(p) => ports.push(p),
+                        Err(pair) => ports.extend([pair.0, pair.1]),
+                    },
+                    None => ports.push(s),
+                }
+            }
+            ports.extend(fast);
+            let first = x.speed >= y.speed;
+            let base = if first { p } else { q };
+            base.ports = ports;
+            base.usb3 = true;
+            if !first {
+                std::mem::swap(x, y);
+                std::mem::swap(&mut a.number, &mut b.number);
+                std::mem::swap(&mut a.hub_path, &mut b.hub_path);
+            }
+        }
+        (None, Some(_)) => {
+            std::mem::swap(&mut a.device, &mut b.device);
+            std::mem::swap(&mut a.number, &mut b.number);
+            std::mem::swap(&mut a.hub_path, &mut b.hub_path);
+            std::mem::swap(&mut a.error, &mut b.error);
+        }
+        _ => {}
+    }
+    a.companion = Some(b.number);
+    a.internal &= b.internal;
+    a.type_c |= b.type_c;
+    a.usb3 = true;
+    Ok(a)
+}
+impl RawPort {
+    fn decode(&self, hub: &RawHub, usb3: bool) -> Port {
+        let props = dword(&self.connector, 8);
+        let d = &self.connection;
+        let mut port = Port {
+            key: format!("{}#USB({})", hub.location, self.number),
+            number: self.number,
+            companion: None,
+            internal: props.is_some_and(|f| f & 1 == 0),
+            type_c: props.is_some_and(|f| f & 8 != 0),
+            usb3: usb3 || dword(&self.v2, 8).unwrap_or_default() & 4 != 0,
+            hub_path: hub.path.clone(),
+            error: self.error,
+            device: None,
+        };
+        let Some(code) = dword(d, 31) else {
+            port.error.get_or_insert(13);
+            return port;
+        };
+        if code != 0 {
+            let (mut speed, mut max_speed) = if code == 1 {
+                speeds(
+                    d[23],
+                    dword(&self.v2, 12).unwrap_or(0),
+                    word(d, 6).unwrap_or(0),
+                )
+            } else {
+                (Speed::Unknown, Speed::Unknown)
+            };
+            if speed >= Speed::Super
+                && let Some(s) = plus_speed(&self.plus)
+            {
+                speed = speed.max(s);
+                max_speed = max_speed.max(speed);
+            }
+            let mut dev = Device {
+                id: self.id.clone(),
+                vid: word(d, 12).unwrap_or(0),
+                pid: word(d, 14).unwrap_or(0),
+                class: d[8],
+                speed,
+                max_speed,
+                status: code,
+                descriptor: d[4..22].to_vec(),
+                hub: self.child.as_ref().map(RawHub::decode),
+            };
+            if dev.id.name.is_empty() {
+                dev.id.name = format!("USB {}", dev.hardware_id())
+            }
+            port.device = Some(dev);
+        }
+        port
+    }
+    fn companion(&self, hub: &RawHub) -> Option<u16> {
+        let n = word(&self.connector, 14).filter(|n| *n != 0 && *n != self.number)?;
+        let link = wide_string(self.connector.get(16..)?);
+        (normalized(&link) == normalized(&hub.path)).then_some(n)
+    }
 }
 impl RawHub {
     fn decode(&self) -> Hub {
@@ -340,82 +503,31 @@ impl RawHub {
             usb3: dword(&self.extended, 0) == Some(3),
             ..Default::default()
         };
-        let mut skip = HashSet::new();
-        for raw in &self.ports {
-            if !skip.insert(raw.number) {
+        let mut seen = HashSet::new();
+        let mut todo: Vec<_> = self
+            .ports
+            .iter()
+            .filter(|p| seen.insert(p.number))
+            .map(|p| (p.companion(self), p.decode(self, hub.usb3)))
+            .collect();
+        todo.reverse();
+        while let Some((pair, port)) = todo.pop() {
+            let other = pair.and_then(|n| todo.iter().position(|(_, p)| p.number == n));
+            let Some(i) = other else {
+                hub.ports.push(port);
                 continue;
-            }
-            let mut active = raw;
-            let mut pair = None;
-            let mut canonical = raw.number;
-            let companion = word(&raw.connector, 14).unwrap_or_default();
-            if companion != raw.number
-                && companion != 0
-                && !skip.contains(&companion)
-                && let Some(s) = raw.connector.get(16..)
-                && normalized(&wide_string(s)) == normalized(&self.path)
-                && let Some(other) = self.ports.iter().find(|p| p.number == companion)
-                && (dword(&raw.connection, 31) == Some(0)
-                    || dword(&other.connection, 31) == Some(0))
-            {
-                if dword(&other.connection, 31).unwrap_or(0) != 0 {
-                    active = other
-                }
-                skip.insert(companion);
-                canonical = raw.number.min(companion);
-                pair = Some(if active.number == companion {
-                    raw.number
-                } else {
-                    companion
-                });
-            }
-            let props = dword(&active.connector, 8);
-            let d = &active.connection;
-            let status = dword(d, 31);
-            let mut port = Port {
-                key: format!("{}#USB({canonical})", self.location),
-                number: active.number,
-                companion: pair,
-                internal: props.is_some_and(|f| f & 1 == 0),
-                type_c: props.is_some_and(|f| f & 8 != 0),
-                usb3: hub.usb3
-                    || pair.is_some()
-                    || dword(&active.v2, 8).unwrap_or_default() & 4 != 0,
-                hub_path: self.path.clone(),
-                error: active.error,
-                device: None,
             };
-            if let Some(code) = status {
-                if code != 0 {
-                    let (speed, max_speed) = if code == 1 {
-                        speeds(
-                            d[23],
-                            dword(&active.v2, 12).unwrap_or(0),
-                            word(d, 6).unwrap_or(0),
-                        )
-                    } else {
-                        (Speed::Unknown, Speed::Unknown)
-                    };
-                    let mut dev = Device {
-                        id: active.id.clone(),
-                        vid: word(d, 12).unwrap_or(0),
-                        pid: word(d, 14).unwrap_or(0),
-                        class: d[8],
-                        speed,
-                        max_speed,
-                        status: code,
-                        descriptor: d[4..22].to_vec(),
-                        hub: active.child.as_ref().map(Self::decode),
-                    };
-                    if dev.id.name.is_empty() {
-                        dev.id.name = format!("USB {}", dev.hardware_id())
-                    }
-                    port.device = Some(dev);
-                }
+            let (_, other) = todo.remove(i);
+            // The lower number owns the key: it does not depend on scan order.
+            let (a, b) = if port.number < other.number {
+                (port, other)
             } else {
-                port.error.get_or_insert(13);
+                (other, port)
+            };
+            match join(a, b) {
+                Ok(p) => hub.ports.push(p),
+                Err(pair) => hub.ports.extend([pair.0, pair.1]),
             }
-            hub.ports.push(port);
         }
         hub.usb3 |= hub.ports.iter().any(|p| p.usb3);
         hub
@@ -472,6 +584,119 @@ mod tests {
         assert_eq!(speeds(2, 15, 0x310), (Plus, Plus));
         assert_eq!(speeds(2, 2, 0x210), (High, Super));
         assert_eq!(speeds(1, 0, 0x200), (Full, Full));
+    }
+    #[test]
+    fn random_driver_output_never_panics() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut bytes = |max: usize| {
+            let mut next = || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x
+            };
+            let n = next() as usize % max;
+            (0..n).map(|_| next() as u8).collect::<Vec<_>>()
+        };
+        for _ in 0..3000 {
+            let ports = (0..4)
+                .map(|_| RawPort {
+                    number: bytes(9).len() as u16,
+                    connection: bytes(64),
+                    v2: bytes(24),
+                    connector: bytes(40),
+                    plus: bytes(32),
+                    child: Some(RawHub {
+                        info: bytes(90),
+                        extended: bytes(9),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .collect();
+            let c = Capture {
+                roots: vec![RawHub {
+                    ports,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            c.decode(1).advice(|_| Some(500));
+            let mut bos = bytes(80);
+            if let Some(b) = bos.get_mut(1) {
+                *b = 15
+            }
+            let _ = bos_speed(&bos);
+        }
+    }
+    #[test]
+    fn lanes_and_bos() {
+        // 10 Gb/s per lane: mantissa 10, exponent 3 (Gb/s).
+        let attr = (10u32 << 16 | 1 << 14 | 3 << 4).to_le_bytes();
+        let info = |lanes: u32| {
+            let mut b = vec![0; 24];
+            b[8..12].copy_from_slice(&attr);
+            b[12..16].copy_from_slice(&lanes.to_le_bytes());
+            b
+        };
+        assert_eq!(plus_speed(&info(0)), Some(Speed::Plus));
+        assert_eq!(plus_speed(&info(1)), Some(Speed::Dual));
+        assert_eq!(plus_speed(&info(77)), None);
+        assert_eq!(plus_speed(&[]), None);
+        let mut bos = vec![5, 15, 0, 0, 2];
+        bos.extend([10, 16, 3, 0, 14, 0, 1, 10, 255, 7]);
+        assert_eq!(bos_speed(&bos), Some(Speed::Super));
+        bos.extend([20, 16, 10, 0, 1, 0, 0, 0, 0, 17, 0, 0]);
+        bos.extend(attr);
+        bos.extend(attr);
+        assert_eq!(bos_speed(&bos), Some(Speed::Plus));
+    }
+    #[test]
+    fn both_halves_of_a_usb3_hub_are_one_device() {
+        let port = |key: &str, number, device| Port {
+            key: key.into(),
+            number,
+            hub_path: key.into(),
+            device,
+            ..Default::default()
+        };
+        let hub = |speed, ports| {
+            Some(Device {
+                speed,
+                hub: Some(Hub {
+                    ports,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+        let dev = |vid| {
+            Some(Device {
+                vid,
+                ..Default::default()
+            })
+        };
+        let slow = hub(
+            Speed::High,
+            vec![port("2-1", 1, dev(1)), port("2-2", 2, None)],
+        );
+        let fast = hub(
+            Speed::Super,
+            vec![port("9-1", 1, None), port("9-2", 2, dev(2))],
+        );
+        let p = join(port("2", 2, slow), port("9", 9, fast)).unwrap();
+        assert_eq!((p.key.as_str(), p.number, p.companion), ("2", 9, Some(2)));
+        let d = p.device.unwrap();
+        assert_eq!(d.speed, Speed::Super);
+        let ports = d.hub.unwrap().ports;
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0].device.as_ref().unwrap().vid, 1);
+        assert_eq!(
+            (ports[1].key.as_str(), ports[1].hub_path.as_str()),
+            ("2-2", "9-2")
+        );
+        // Two ordinary devices cannot share a socket.
+        assert!(join(port("a", 1, dev(1)), port("b", 2, dev(2))).is_err());
     }
     #[test]
     fn companion_stable_across_speed_and_replay() {

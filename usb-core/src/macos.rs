@@ -8,6 +8,22 @@ pub(super) fn bus(b: &nusb::BusInfo) -> (String, u8, bool) {
 pub(super) fn owner(d: &DeviceInfo) -> String {
     d.location_id().to_string()
 }
+pub(super) fn pair_buses(hubs: Vec<Hub>) -> Vec<Hub> {
+    hubs
+}
+pub(super) fn holders(mount: &str) -> Vec<String> {
+    // Given a mount point, lsof lists every open file on that volume.
+    let Ok(out) = Command::new("/usr/sbin/lsof")
+        .args(["-w", "-Fc", "--", mount])
+        .output()
+    else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix('c').map(str::to_owned))
+        .collect()
+}
 pub(super) fn port_count(_: &DeviceInfo) -> u8 {
     0
 }

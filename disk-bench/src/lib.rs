@@ -92,6 +92,15 @@ pub struct Report {
     pub metrics: Vec<Metric>,
     pub samples: Vec<Sample>,
 }
+/// A lasting fall in write speed, usually the end of the drive's fast cache.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slowdown {
+    pub second: f32,
+    pub before: f32,
+    pub after: f32,
+    /// Bytes written before the speed fell.
+    pub bytes: u64,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grade {
     Slow,
@@ -100,6 +109,55 @@ pub enum Grade {
     Unknown,
 }
 impl Report {
+    /// Median rate for one kind of access.
+    pub fn metric(&self, write: bool, block: u32, queue: u32) -> Option<&Metric> {
+        self.metrics
+            .iter()
+            .find(|m| (m.write, m.block, m.queue) == (write, block, queue))
+    }
+    /// Passes that disagree this much point at interference, e.g. an antivirus.
+    pub fn unsteady(&self) -> bool {
+        self.metrics
+            .iter()
+            .any(|m| m.block as u64 == MIB && m.mbs > 0. && (m.max - m.min) / m.mbs > 0.5)
+    }
+    /// Only continuous writes can show a cache running out.
+    pub fn slowdown(&self) -> Option<Slowdown> {
+        if !matches!(self.profile, Profile::Endurance | Profile::Capacity) {
+            return None;
+        }
+        let s: Vec<_> = self.samples.iter().filter(|s| s.write).collect();
+        const WINDOW: usize = 8;
+        if s.len() < 2 * WINDOW {
+            return None;
+        }
+        let mut sums = vec![0f64];
+        for x in &s {
+            sums.push(sums[sums.len() - 1] + f64::from(x.mbs));
+        }
+        let mean = |a: usize, b: usize| (sums[b] - sums[a]) / (b - a) as f64;
+        // The split where the sides differ most, given each side is long enough.
+        let at = (WINDOW..=s.len() - WINDOW).max_by(|&a, &b| {
+            let gap = |i| mean(0, i) - mean(i, s.len());
+            gap(a).total_cmp(&gap(b))
+        })?;
+        let (before, after) = (mean(0, at), mean(at, s.len()));
+        if after > before * 0.7 {
+            return None;
+        }
+        let bytes = (0..at)
+            .map(|i| {
+                let from = if i == 0 { 0. } else { s[i - 1].second };
+                f64::from(s[i].mbs) * f64::from(s[i].second - from) * 1e6
+            })
+            .sum::<f64>();
+        Some(Slowdown {
+            second: s[at].second,
+            before: before as f32,
+            after: after as f32,
+            bytes: bytes as u64,
+        })
+    }
     pub fn grade(&self, speed: Speed) -> Grade {
         let best = self
             .metrics
@@ -488,6 +546,38 @@ mod tests {
         assert_eq!(r.grade(Speed::Super), Grade::Fast);
         assert_eq!(r.grade(Speed::Plus), Grade::Average);
         assert_eq!(r.grade(Speed::Dual), Grade::Slow);
+    }
+    #[test]
+    fn cache_exhaustion_is_found_once_it_lasts() {
+        let report = |rates: &[(usize, f32)]| {
+            let mut samples = Vec::new();
+            for &(n, mbs) in rates {
+                for _ in 0..n {
+                    let second = 0.25 * (samples.len() + 1) as f32;
+                    samples.push(Sample {
+                        second,
+                        mbs,
+                        write: true,
+                    });
+                }
+            }
+            Report {
+                profile: Profile::Endurance,
+                samples,
+                ..Default::default()
+            }
+        };
+        let d = report(&[(160, 950.), (200, 420.)]).slowdown().unwrap();
+        assert_eq!((d.before, d.after, d.second), (950., 420., 40.25));
+        assert_eq!(d.bytes, 38_000_000_000);
+        assert_eq!(
+            report(&[(100, 950.), (2, 50.), (100, 940.)]).slowdown(),
+            None
+        );
+        assert_eq!(report(&[(9, 950.)]).slowdown(), None);
+        let mut quick = report(&[(160, 950.), (200, 420.)]);
+        quick.profile = Profile::Quick;
+        assert_eq!(quick.slowdown(), None);
     }
     #[test]
     fn guard_before_io() {

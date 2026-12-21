@@ -14,11 +14,15 @@ use windows_sys::{
         Foundation::*,
         Storage::FileSystem::*,
         System::{
-            IO::*, Ioctl::*, SystemInformation::GetSystemWindowsDirectoryW, Threading::CreateEventW,
+            IO::*, Ioctl::*, RestartManager::*, SystemInformation::GetSystemWindowsDirectoryW,
+            Threading::CreateEventW,
         },
     },
     core::GUID,
 };
+/// CTL_CODE(FILE_DEVICE_USB, 289, METHOD_BUFFERED, FILE_ANY_ACCESS), absent
+/// from windows-sys.
+const IOCTL_SUPERSPEEDPLUS: u32 = 0x0022_0484;
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -96,6 +100,8 @@ impl Handle {
         if op == IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX_V2 {
             b[4..8].copy_from_slice(&16u32.to_le_bytes());
             b[8] = 4;
+        } else if op == IOCTL_SUPERSPEEDPLUS {
+            b[4..8].copy_from_slice(&(len as u32).to_le_bytes());
         }
         self.ioctl(op, b)
     }
@@ -438,6 +444,12 @@ impl Inventory {
                 .query(IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES, number, 4096)
                 .unwrap_or_default();
             if dword(&raw.connection, 31).is_some_and(|s| s != 0) {
+                // Only a SuperSpeedPlus link has lane data; Windows 10 1709+.
+                if dword(&raw.v2, 12).is_some_and(|f| f & 4 != 0) {
+                    raw.plus = h
+                        .query(IOCTL_SUPERSPEEDPLUS, number, 24)
+                        .unwrap_or_default();
+                }
                 let child = raw.connection.get(24) == Some(&1);
                 if let Ok(driver) = h.name(IOCTL_USB_GET_NODE_CONNECTION_DRIVERKEY_NAME, number) {
                     raw.id = self.identity(&driver, child);
@@ -513,6 +525,13 @@ pub fn details(port: &Port) -> Result<Details, u32> {
         .ok()
         .and_then(|s| word(&s, 2))
         .unwrap_or(0x409);
+    // Only devices reporting USB 2.1 or later have a BOS descriptor.
+    let max_speed = (word(&dev.descriptor, 2).unwrap_or(0) >= 0x201)
+        .then(|| {
+            let n = word(&get(15, 0, 0, 5).ok()?, 2)?.clamp(5, 4096);
+            bos_speed(&get(15, 0, 0, n).ok()?)
+        })
+        .flatten();
     let string_at = |pos: usize| {
         dev.descriptor
             .get(pos)
@@ -526,6 +545,7 @@ pub fn details(port: &Port) -> Result<Details, u32> {
         product: string_at(15),
         manufacturer: string_at(14),
         power_ma: power_ma(&config, dev.speed),
+        max_speed,
         config,
     })
 }
@@ -539,9 +559,83 @@ pub fn eject(instance_id: &str) -> Result<(), u32> {
         if rc != CR_SUCCESS {
             return Err(rc);
         }
-        let rc = CM_Request_Device_EjectW(dev, null_mut(), null_mut(), 0, 0);
-        if rc == CR_SUCCESS { Ok(()) } else { Err(rc) }
+        // With a veto buffer Windows reports the reason instead of a balloon.
+        let (mut kind, mut name) = (0, [0u16; 260]);
+        let rc = CM_Request_Device_EjectW(dev, &mut kind, name.as_mut_ptr(), name.len() as _, 0);
+        if rc == CR_SUCCESS && kind == 0 {
+            Ok(())
+        } else {
+            Err(if rc == CR_SUCCESS {
+                CR_REMOVE_VETOED
+            } else {
+                rc
+            })
+        }
     }
+}
+/// Programs with open files on a drive, from Restart Manager. It works on file
+/// names, so walk the tree with a limit on both count and time.
+pub fn holders(drive: &str) -> Vec<String> {
+    const FILES: usize = 20_000;
+    let start = std::time::Instant::now();
+    let mut dirs = vec![std::path::PathBuf::from(format!("{drive}\\"))];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        if files.len() >= FILES || start.elapsed().as_secs() >= 3 {
+            break;
+        }
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(entry.path()),
+                Ok(t) if t.is_file() => files.push(wide(&entry.path().to_string_lossy())),
+                _ => {}
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for batch in files.chunks(2000) {
+        names.extend(using(batch));
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+fn using(files: &[Vec<u16>]) -> Vec<String> {
+    let paths: Vec<_> = files.iter().map(|f| f.as_ptr()).collect();
+    let mut names = Vec::new();
+    // SAFETY: every path is NUL-terminated and outlives the call; the session
+    // is always closed; RmGetList never writes more than `n` records.
+    unsafe {
+        let (mut session, mut key) = (0, [0u16; CCH_RM_SESSION_KEY as usize + 1]);
+        if RmStartSession(&mut session, 0, key.as_mut_ptr()) != 0 {
+            return names;
+        }
+        let none = null();
+        if RmRegisterResources(
+            session,
+            paths.len() as _,
+            paths.as_ptr(),
+            0,
+            null(),
+            0,
+            none,
+        ) == 0
+        {
+            let mut list = vec![zeroed::<RM_PROCESS_INFO>(); 64];
+            let (mut needed, mut n, mut reboot) = (0, list.len() as u32, 0);
+            let rc = RmGetList(session, &mut needed, &mut n, list.as_mut_ptr(), &mut reboot);
+            if rc == 0 || rc == ERROR_MORE_DATA {
+                names.extend(
+                    list[..list.len().min(n as usize)]
+                        .iter()
+                        .map(|p| string(&p.strAppName))
+                        .filter(|s| !s.is_empty()),
+                );
+            }
+        }
+        RmEndSession(session);
+    }
+    names
 }
 pub struct Watch {
     registrations: Vec<HCMNOTIFICATION>,
@@ -622,6 +716,16 @@ mod tests {
             14
         );
         assert_eq!(offset_of!(USB_DESCRIPTOR_REQUEST, Data), 12);
+    }
+    #[test]
+    fn restart_manager_names_this_process() {
+        let path = std::env::temp_dir().join(format!("usbscape-hold-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let list = [wide(&path.to_string_lossy())];
+        assert_eq!(using(&list).len(), 1);
+        drop(file);
+        assert!(using(&list).is_empty());
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn read_only_enumeration() {
