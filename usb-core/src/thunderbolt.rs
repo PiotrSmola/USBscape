@@ -56,14 +56,13 @@ fn hub(router: &Router, path: String, rest: &mut Vec<Router>) -> Hub {
     {
         inside.push(rest.remove(i));
     }
+    let mut taken = HashSet::new();
     for r in &mut inside {
         // Two devices cannot share a socket. Keep both if the numbers say so.
-        while sockets.contains(&r.port) && !router.sockets.contains(&r.port) {
+        while !taken.insert(r.port) {
             r.port += 1;
         }
-        if !sockets.contains(&r.port) {
-            sockets.push(r.port)
-        }
+        sockets.push(r.port)
     }
     sockets.sort_unstable();
     sockets.dedup();
@@ -460,6 +459,19 @@ mod tests {
         assert_eq!((dock.id.name.as_str(), dock.speed), ("Dock", Speed::Quad));
         assert!(hubs[1].ports[0].device.is_none());
         assert!(build(profiler(&serde_json::Value::Null)).is_empty());
+    }
+    #[test]
+    fn devices_with_one_number_are_both_kept() {
+        let r = |id: &str, parent: Option<&str>| Router {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            port: 1,
+            sockets: vec![1],
+            ..Default::default()
+        };
+        let hubs = build(vec![r("0", None), r("a", Some("0")), r("b", Some("0"))]);
+        let found = hubs[0].ports.iter().filter(|p| p.device.is_some());
+        assert_eq!(found.count(), 2);
     }
     #[test]
     fn loops_and_orphans_do_not_hang() {

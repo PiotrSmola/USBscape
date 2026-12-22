@@ -329,7 +329,6 @@ pub fn speed_bar(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette) {
         text(p, pos2(bar.left(), r.top() + 19.), label, 10.5, here, c);
     }
 }
-/// A text field that is only a line until it is used.
 /// A percentage. Arrow keys change it by 5.
 pub fn slider(ui: &mut Ui, id: &str, r: Rect, value: &mut u8, name: &str, pal: Palette) {
     let track = r.with_max_x(r.right() - 52.);
