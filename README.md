@@ -1,119 +1,182 @@
-# USBscape
+<p align="center"><img src="docs/images/logo.png" alt="USBscape logo" width="104"></p>
 
-Map USB connections, find devices that run slower than they can, learn which port or cable is to blame, and measure storage speed. USBscape is a native Rust desktop application with an English and Polish interface. It runs locally without a WebView, telemetry, or a custom driver.
+<h1 align="center">USBscape</h1>
 
-**Preview build.** Back up valuable files before testing a drive. A defective or counterfeit device can corrupt existing data even when the program writes only new files.
+<p align="center"><b>See what is plugged into your computer, what runs slower than it could, and whether the port or the cable is to blame.</b><br>
+Windows 10 and 11, with ports for Linux and macOS · English and Polish · <a href="#install">Install</a></p>
 
-## Download a test build
+> Preview build. It still has to be [checked with real USB devices](#what-has-been-tested). Back up valuable files before you test a drive.
 
-Open **Actions** in this repository. Select the most recent successful run for your branch and download the relevant item under **Artifacts**. GitHub requires an account with access to the repository. Artifacts expire after 30 days.
+![Map of USB ports, cables and devices. A USB stick runs at 480 Mb/s although it can do 5 Gb/s, and a pale cable leads to the port to move it to](docs/images/map.webp)
 
-| Workflow | Artifact | How to run |
+USB hides its problems. A fast drive in the wrong port or on a phone cable still works, only many times slower, and nothing tells you. USBscape draws every port, cable and device, says in plain words what is wrong and measures the drive so you can check it yourself.
+
+It is a native Rust application. No WebView, no custom driver, no account, no telemetry.
+
+## Features
+
+- **Map** – a cable is as thick as what the device can do and filled as far as the link really goes. Orange means slower than it could be, with the free port to move the device to.
+- **Port assistant** – one list of what to move, swap or power differently across the whole computer.
+- **Speed test** – a verdict in one sentence, the numbers, a chart over time and the same drive in your other ports. Save the result as PNG or CSV.
+- **Cable comparison** – measure a drive, swap the cable, measure again and see which cable is slow.
+- **Fake drive check** – fills the free space and reads every block back to find drives that lie about their size.
+- **Connection history** – every connect, disconnect and speed change, with a warning about a device that keeps dropping out.
+- **Safe eject** – if a drive is busy, it names the programs that hold its files.
+- **Thunderbolt and USB4** – docks and links up to 80 Gb/s on the same map.
+- **Tray panel** – everything important one click away, or with **Win+Shift+U**. Notifications tell you when a device connects too slowly.
+- **Live glass** – on Windows the desktop shines through the panes and bends at their edges. You choose how clear they are, down to solid.
+
+<p align="center">
+  <img src="docs/images/tray-panel.webp" width="400" alt="Tray panel with a list of devices and the last speed test, light">
+  <img src="docs/images/tray-panel-dark.webp" width="400" alt="The same tray panel over a dark desktop">
+</p>
+
+## Find the slow link
+
+1. **Look for orange.** The map and the tray panel mark every device that runs below its speed.
+2. **Move it.** A pale cable leads to a free port that is fast enough.
+3. **Still slow? Compare cables.** Open **Speed test → Compare cables**, measure, swap the cable, keep the port and measure again.
+
+![Two cables compared. The one from the phone only reaches 480 Mb/s](docs/images/cables.webp)
+
+**Endurance** shows what a short benchmark hides: the moment a drive fills its fast cache and slows down.
+
+![Speed test of an SSD. After 40 seconds of writing the speed falls from 947 to 420 MB/s](docs/images/speed-test.webp)
+
+## Install
+
+There is no public release yet. Test builds are attached to the workflow runs: open the latest successful run, scroll to **Artifacts** and download the file for your system. You need to be signed in to GitHub, and artifacts expire after 30 days.
+
+| System | Workflow | Artifact |
 | --- | --- | --- |
-| [Windows](https://github.com/PiotrSmola/ProjektBezNazwy2/actions/workflows/windows.yml) | `USBscape-Windows-x64` | Extract and run `USBscape.exe` on Windows 10 or 11 x64. |
-| Windows | `USBscape-Setup-Windows-x64` | Extract and run the per-user installer. It adds a Start menu shortcut. |
-| [Linux and macOS](https://github.com/PiotrSmola/ProjektBezNazwy2/actions/workflows/ports.yml) | `USBscape-Linux-x64` | Extract the inner `.tar.gz` and run `./USBscape/usbscape` from a graphical session. |
-| Linux and macOS | `USBscape-macOS-universal` | Extract the inner ZIP and move `USBscape.app` to Applications. The bundle contains Apple Silicon and Intel executables. |
+| Windows 10 and 11 x64, installer | [Windows](https://github.com/PiotrSmola/ProjektBezNazwy2/actions/workflows/windows.yml) | `USBscape-Setup-Windows-x64` |
+| Windows 10 and 11 x64, portable | [Windows](https://github.com/PiotrSmola/ProjektBezNazwy2/actions/workflows/windows.yml) | `USBscape-Windows-x64` |
+| Linux x64, built on Ubuntu 24.04 | [Linux and macOS](https://github.com/PiotrSmola/ProjektBezNazwy2/actions/workflows/ports.yml) | `USBscape-Linux-x64` |
+| macOS, Apple Silicon and Intel | [Linux and macOS](https://github.com/PiotrSmola/ProjektBezNazwy2/actions/workflows/ports.yml) | `USBscape-macOS-universal` |
 
-The Windows binaries are unsigned. The macOS app has a local ad hoc signature and has not been notarized. SmartScreen or Gatekeeper may warn about these builds. Verify the source and compare the SHA-256 digest with `SHA256SUMS` before running. For example, in the extracted Windows folder run `Get-FileHash .\USBscape.exe -Algorithm SHA256` in PowerShell.
+The builds are not signed, so SmartScreen or Gatekeeper may warn you. The Windows files come with `SHA256SUMS` to compare against. The Windows installer works for the current user and needs no administrator rights.
 
-## First run
+**No interesting devices at hand?** Start the demo. It uses sample data, touches no drive and saves nothing:
 
-To look around without your own devices, run `.\USBscape.exe --demo` in PowerShell from the extracted folder. Everything works on sample data, including a simulated speed test. No drive is touched and nothing is saved.
-
-![Map of the demo USB tree with a slow flash drive and the port to move it to](docs/usbscape-map-pl.png)
-
-- **Map.** A cable is as thick as what the device can do and filled as far as the link really goes. Its colour is the link speed, orange means slower than it could be. Scroll to zoom, drag to move, double-click to fit. **Ctrl+F** searches. The toolbar below the map has filters, a 2× lens and **Every port and detail**, which adds identifiers and built-in devices.
-- **Port assistant.** With nothing selected, the pane on the right lists what to move, swap or power differently across the whole computer.
-- **Speed test.** A verdict, the numbers, a chart and the same drive in other ports. Save a result as PNG or CSV in `Pictures/USBscape`.
-- **Compare cables.** Under **Speed test**. Measure a drive, swap the cable, keep the port and measure again.
-- **Connections.** Under **History**. Every connect, disconnect and speed change, with a timeline and a warning after repeated dropouts. Changes are recorded only while USBscape runs.
-- **Eject.** If a drive is busy, USBscape names the programs that hold its files. On Windows it can miss programs of other users.
-
-On Windows the app also lives in the tray. Click the icon or press **Win+Shift+U** for the panel, right-click for the menu. Closing the window leaves the icon, **Quit** ends the program. On Linux and macOS there is only the window, and closing it exits. Autostart, notifications and raw reads are Windows-only.
-
-![Tray panel over a colourful desktop](docs/usbscape-panel-pl.png)
-
-**Glass.** On Windows 10 version 2004 and later the desktop shines through the panel, notifications and the full window, live and refracted at the edges. The first start asks how clear it should be. Change it with **Settings → Transparency**, where 0% is solid. While the window is transparent, recordings and screen sharing leave it out. Print Screen and Win+Shift+S still catch it. On battery or a slow GPU the glass turns to a frosted version, without a GPU to solid panels. On Linux and macOS only the panes inside the window are glass.
-
-## Storage tests
-
-Use **Speed test**, choose a mounted USB volume and a profile, then review the confirmation. Plugging in a drive never starts a test. Test files are created exclusively under a unique `USBscape-test-*` directory on the selected volume. Cleanup runs on success, error or cancellation. An abrupt disconnection or crash can leave an empty directory.
-
-![Result of an endurance test with the moment the drive slows down](docs/usbscape-test-pl.png)
-
-| Profile | Workload |
-| --- | --- |
-| Quick | 256 MiB file, sequential 1 MiB reads and writes at Q8 |
-| Standard | 1 GiB file, sequential 1 MiB Q8/Q1 and random 4 KiB Q32/Q1 reads and writes |
-| Endurance | Continuous writes up to half of available space or 20 minutes |
-| Verify capacity | Fill most available space with session-tagged, numbered blocks, then verify every block and its CRC |
-| Raw read | Windows only, elevated and typed name confirmation required. Read the first 256 MiB of the physical disk. No raw writes. |
-
-Quick and Standard prefill the file, discard a read warm-up and report the median of three passes, with minimum, maximum and IOPS. Random passes are limited to five seconds each. Writes across all passes exceed the temporary file size. Capacity verification leaves a reserve of 1% of available space, bounded to 64 MiB–1 GiB, and checks only the tested region. A passing result cannot certify the entire drive. Use a disposable empty drive for this test.
-
-Windows uses overlapped unbuffered I/O, write-through and an IO completion port. Linux uses direct, synchronous file I/O. macOS requests uncached, synchronous I/O. The Unix implementations use parallel positioned I/O workers. Filesystems that reject uncached I/O can return an error. Read and write speeds use decimal MB/s. Grades compare sequential speed to a practical link-speed reference, independent of drive model. Test history is keyed by device identity and port. Devices without a stable serial can have separate histories after moving ports.
-
-## Platform notes
-
-- **Thunderbolt and USB4** routers are a separate controller on the map, with speeds up to 80 Gb/s. A dock therefore appears twice: once as the Thunderbolt link, once as the USB hubs inside it. Windows needs version 11 with Microsoft's USB4 driver; its link speed comes from undocumented properties and stays unknown when they hold anything unexpected. Older Thunderbolt 3 PCs with Intel's own software are not listed. Linux reads `/sys/bus/thunderbolt`, macOS `system_profiler`. Drives connected over PCI Express are not measured.
-- **Windows** uses SetupAPI, Configuration Manager, USB hub IOCTLs and disk numbers. Storage tests require a drive letter. Details are read on demand. Some hubs restrict descriptor access. Gen 2×2 and internal/companion port information can be incomplete. SuperSpeedPlus is reported conservatively when the precise lane rate is unknown.
-- **Linux** uses sysfs, nusb, `lsblk` and `findmnt` from util-linux, and `udisksctl` for safe removal. The build targets Ubuntu 24.04 x64 with Wayland or X11 and a working graphics driver. X11 sessions require `libxkbcommon-x11-0` on Ubuntu. Test targets must have a filesystem UUID and a normal mount under `/media/`, `/run/media/` or `/mnt/`. Unmounting and power-off require desktop authorization. Containers without USB sysfs access can use demo mode.
-- **macOS** uses IOKit through nusb, `ioreg` and `diskutil`. It shows connected port paths. Empty ports and detailed power information are not generally exposed. Only external volumes that can be associated with USB storage and mounted under `/Volumes` are eligible. Some APFS, encrypted or virtual configurations may not appear.
-- Hardware notifications are coalesced before a fresh scan. Use Refresh after mounting a volume manually.
-
-## Local data and diagnostics
-
-USBscape stores preferences in `settings.toml`, labels and measurements in `usbscape.redb`, and local errors in a rotating log.
-
-| OS | Directory |
-| --- | --- |
-| Windows | `%LOCALAPPDATA%\USBscape` |
-| Linux | `$XDG_DATA_HOME/USBscape` or `HOME/.local/share/USBscape` |
-| macOS | `HOME/Library/Application Support/USBscape` |
-
-For portable storage, place an empty file named `portable` beside the executable in a writable folder. This opts into keeping local data there. Keep the application and its settings off the drive being tested.
-
-```text
-USBscape.exe --demo
-USBscape.exe --background
-USBscape.exe --record
-USBscape.exe --replay usbscape-123456789.json
-USBscape.exe --self-test
-USBscape.exe --self-test --demo
+```powershell
+.\USBscape.exe --demo
 ```
 
-`usbscape-cli` prints the same information in a terminal:
+### What works where
 
-```text
-usbscape-cli tree
-usbscape-cli drives
-usbscape-cli advice
-usbscape-cli json
-```
+| | Windows | Linux | macOS |
+| --- | :---: | :---: | :---: |
+| Map, advice, speed test, cable comparison, history, eject | ✓ | ✓ | ✓ |
+| Free ports on the map | ✓ | ✓ | – |
+| Thunderbolt and USB4 | Windows 11 | ✓ | ✓ |
+| Tray panel, notifications, start with the system | ✓ | – | – |
+| Desktop visible through the glass | Windows 10 2004+ | – | – |
+| Raw read of a disk | ✓ | – | – |
 
-Use `./usbscape` on Linux or the binary inside `USBscape.app/Contents/MacOS` on macOS. Demo and replay are read-only with respect to devices. Record writes a new timestamped JSON capture to the current directory. Settings can export a ZIP with a capture and log. Captures contain identifiers, paths, volume names and possibly serial numbers. Inspect them before sharing. Nothing is uploaded automatically.
+## Resource use
 
-## Build and test
+Release build on a GitHub Actions Windows machine, before Thunderbolt support was added:
 
-Install the current stable Rust toolchain. Windows builds need Visual Studio Build Tools with Desktop development with C++ and the Windows SDK. On Linux install a C toolchain, pkg-config, X11/Wayland and graphics runtime libraries. On macOS install Xcode Command Line Tools.
+| Situation | Processor | Memory in use |
+| --- | ---: | ---: |
+| In the tray after start | 0% | 12 MB |
+| In the tray, 33 s after closing the window | 0% | 2 MB |
+| Map open, nothing moving, glass on | 1.3% of one core | 106 MB |
+| Map open, nothing moving, glass off | 0% | 73 MB |
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
-cargo build --locked --release -p usbscape -p usbscape-cli
+That machine has no graphics card, so moving glass is drawn by the processor there and takes more than one core. The [full report (PL)](docs/zuzycie-zasobow.md) has those numbers, the method and its limits.
+
+## Architecture highlights
+
+- **A map from the system's own data** – SetupAPI and hub IOCTLs on Windows, sysfs on Linux, IOKit on macOS. All of them produce one `Capture`, which can be saved and replayed on another computer.
+- **Advice as plain functions** – the rules read a snapshot and return findings, so they are tested without hardware.
+- **Honest unknowns** – a speed that the system does not report is shown as unknown.
+- **Glass on the GPU** – WGSL shaders blur and refract what lies under each pane. A window where nothing changes is not redrawn.
+- **Quiet in the tray** – closing the window releases the graphics device and its memory.
+- **Careful with drives** – a test never starts by itself, writes only new files in its own folder and deletes them afterwards. Raw access is read-only and asks you to type the device's name.
+- **Pictures from code** – devices and sockets are modelled in a Blender script, [`art/render.py`](art/render.py).
+
+## Tech stack
+
+| Area | Technologies |
+| --- | --- |
+| App | Rust 2024, egui 0.32, wgpu 25 with WGSL shaders |
+| USB on Windows | `windows-sys`: SetupAPI, Configuration Manager, hub IOCTLs |
+| USB on Linux and macOS | `nusb`, sysfs, IOKit |
+| Storage tests | overlapped unbuffered I/O on Windows, uncached positioned I/O elsewhere, CRC32 |
+| Data | redb, TOML settings |
+| Pictures | Blender (Python) |
+| Quality | unit and UI tests, clippy, GitHub Actions, a click-through of the real app on Windows |
+
+| Folder | Contents |
+| --- | --- |
+| `app` | window, tray panel, glass engine |
+| `usb-core` | USB and Thunderbolt tree, speeds, advice |
+| `disk-bench` | storage tests |
+| `storage` | settings, labels, history |
+| `cli` | `usbscape-cli`: the same data in a terminal |
+| `installer`, `packaging`, `site` | installer, UI and resource checks, download page |
+
+## What has been tested
+
+- **Automated** – 52 unit and UI tests. The UI tests find controls by the names that screen readers get and click them, in both languages. CI builds and tests on Windows, Linux and macOS.
+- **On a Windows runner** – a script clicks through the finished app, takes screenshots, and installs and removes the installer.
+- **Not yet** – a systematic check with real USB devices, a Thunderbolt or USB4 dock, an ordinary graphics card and display scaling of 125–200%. These are the parts most likely to need fixes.
+
+## Build
+
+You need the current stable Rust toolchain. On Windows add Visual Studio Build Tools with **Desktop development with C++**, on Linux a C toolchain, `pkg-config` and X11 or Wayland libraries, on macOS the Xcode Command Line Tools.
+
+```bash
+git clone https://github.com/PiotrSmola/ProjektBezNazwy2.git
+cd ProjektBezNazwy2
 cargo run --locked -p usbscape -- --demo
 ```
 
-The executable is in `target/release`. To verify the graphics pipeline separately, set `USBSCAPE_RENDER_DIR` to an existing scratch directory and run `cargo test -p usbscape render_every_view -- --ignored` with a wgpu adapter. `--smoke-ui` starts the demo, renders several frames and exits. For hardware validation, compare the map against a known topology, attach and remove a USB hub, check drive letters or mount paths, and compare the same spare drive on two ports. CI runners cannot demonstrate those physical behaviors.
+The checks that CI runs:
 
-The pictures of devices and sockets come from `art/render.py`, a Blender script. Its first lines say how to run it.
+```bash
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
 
-## Release
+Pushing a tag that matches the version in `Cargo.toml`, such as `v0.2.0`, builds every package and leaves a draft release to review.
 
-Set the version in `Cargo.toml`, merge, then push a matching tag such as `v0.2.0`. The release workflow runs every check, builds the Windows installer and portable ZIP, the Linux and macOS packages, `SHA256SUMS` and `latest.json`, and leaves a draft release to review. `site/` is a static download page for any host, for example Cloudflare Pages. Code signing and in-app updates are not set up yet.
+## Privacy
+
+- USBscape never connects to the internet. Settings, port names and history stay in a folder on your computer, listed in the [reference](docs/reference.md#local-data-and-command-line).
+- An exported report contains device identifiers, volume names and possibly serial numbers. Look through it before you share it.
+- While the window is transparent, screen recordings and screen sharing leave it out. Print Screen and Win+Shift+S still catch it.
+
+## Limits
+
+- What a cable can do is not reported by the system. USBscape finds a slow cable by comparing measurements.
+- A Thunderbolt dock appears twice: once as the link, once as the USB hubs inside it. Older Thunderbolt 3 PCs with Intel's own software are not listed.
+- Drives connected over PCI Express are not measured.
+- macOS does not report empty ports. Some hubs refuse to describe themselves.
+- Passing the fake drive check covers the free space that was tested, not the whole drive.
+
+More in the [reference](docs/reference.md).
+
+## Screenshots
+
+| Dark theme | Speed test, dark |
+| --- | --- |
+| ![Map in the dark theme](docs/images/map-dark.webp) | ![Speed test in the dark theme](docs/images/speed-test-dark.webp) |
+
+| Thunderbolt dock | Connection history |
+| --- | --- |
+| ![Map with a Thunderbolt dock at 40 Gb/s](docs/images/thunderbolt.webp) | ![Timeline of a USB stick that keeps disconnecting](docs/images/connections.webp) |
+
+| Test history | Settings |
+| --- | --- |
+| ![Results of earlier tests](docs/images/history.webp) | ![Settings with the transparency slider and the port layout](docs/images/settings.webp) |
+
+<p align="center"><img src="docs/images/notification.webp" width="360" alt="Notification about a USB stick that is slower than it can be"></p>
+
+All pictures show sample data, drawn by the app's own renderer over a plain wallpaper.
 
 ## License
 
-GNU GPL version 3. See [LICENSE](LICENSE). The embedded Inter font subsets are distributed under the [SIL Open Font License](app/assets/OFL.txt).
+[GNU GPL version 3](LICENSE). The embedded Inter font is distributed under the [SIL Open Font License](app/assets/OFL.txt).

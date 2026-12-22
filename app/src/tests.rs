@@ -9,6 +9,7 @@ struct Rig {
     app: App,
     ctx: Context,
     size: Vec2,
+    scale: f32,
     time: f64,
     nodes: Vec<(String, Rect)>,
     state: Option<RenderState>,
@@ -41,6 +42,7 @@ impl Rig {
             app,
             ctx,
             size,
+            scale: 1.,
             time: 0.,
             nodes: vec![],
             state: None,
@@ -51,13 +53,15 @@ impl Rig {
     }
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 1. / 30.;
-        let input = RawInput {
+        let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             focused: true,
             events,
             ..Default::default()
         };
+        let view = input.viewports.entry(input.viewport_id).or_default();
+        view.native_pixels_per_point = Some(self.scale);
         let out = self.ctx.run(input, |ctx| self.app.frame(ctx));
         if let Some(s) = &self.state {
             let mut r = s.renderer.write();
@@ -101,6 +105,10 @@ impl Rig {
             panic!("no control named {name:?} in {names:?}")
         };
         self.click_at(r.center());
+    }
+    fn say(&mut self, en: &str, pl: &str) {
+        let name = self.app.lang.t(en, pl).to_owned();
+        self.click(&name)
     }
     fn click_at(&mut self, pos: Pos2) {
         self.frame(vec![Event::PointerMoved(pos)]);
@@ -353,6 +361,9 @@ fn render_every_view() {
     let dir = std::path::PathBuf::from(
         std::env::var_os("USBSCAPE_RENDER_DIR").expect("set USBSCAPE_RENDER_DIR"),
     );
+    // For the pictures in the README: another language and more pixels.
+    let pl = std::env::var("USBSCAPE_RENDER_LANG").as_deref() != Ok("en");
+    let scale = std::env::var("USBSCAPE_RENDER_SCALE").map_or(1., |v| v.parse().unwrap());
     let only = std::env::var("USBSCAPE_RENDER_ONLY").unwrap_or_default();
     let instance = wgpu::Instance::default();
     let config = Default::default();
@@ -361,10 +372,14 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 17] = [
+    let views: [(&str, Vec2, Prepare); 18] = [
         ("map", vec2(1440., 900.), |_| {}),
+        ("map-slow", vec2(1440., 900.), |r| {
+            let slow = r.app.advice[0].subject().to_owned();
+            r.app.select(&slow)
+        }),
         ("map-thunderbolt", vec2(1440., 1000.), |r| {
-            let c = demo::thunderbolt(true);
+            let c = demo::thunderbolt(r.app.settings.polish);
             let snap = Arc::new(c.decode(2));
             r.app.receive(Msg::Scan(Arc::new(c), snap));
             r.app.select("thunderbolt/0-0#1");
@@ -383,21 +398,23 @@ fn render_every_view() {
             r.frame(vec![Event::PointerMoved(pos2(560., 420.))]);
         }),
         ("technical", vec2(1440., 900.), |r| r.app.technical = true),
-        ("bench", vec2(1440., 900.), |r| r.click("Testuj prędkość")),
+        ("bench", vec2(1440., 900.), |r| {
+            r.say("Test speed", "Testuj prędkość")
+        }),
         ("bench-small", vec2(1024., 768.), |r| {
             let slow = r.app.advice[0].subject().to_owned();
             r.app.select(&slow);
             r.frames(3, vec![]);
-            r.click("Testuj prędkość")
+            r.say("Test speed", "Testuj prędkość")
         }),
         ("consent", vec2(1440., 900.), |r| {
             r.app.page = Page::Bench;
             r.settle();
-            r.click("Testuj ponownie");
+            r.say("Test again", "Testuj ponownie");
         }),
         ("cables", vec2(1440., 900.), |r| {
-            r.click("Testuj prędkość");
-            r.click("Porównaj kable");
+            r.say("Test speed", "Testuj prędkość");
+            r.say("Compare cables", "Porównaj kable");
         }),
         ("history", vec2(1440., 900.), |r| r.app.page = Page::History),
         ("connections", vec2(1440., 900.), |r| {
@@ -430,7 +447,9 @@ fn render_every_view() {
     ];
     for (name, size, prepare) in views.into_iter().filter(|v| only.is_empty() || v.0 == only) {
         let state = separate(&base);
-        let mut rig = Rig::new(true, size);
+        let mut rig = Rig::new(pl, size);
+        rig.scale = scale;
+        rig.frames(2, vec![]);
         // The atlas was already handed out during the first frames.
         let atlas = rig.ctx.fonts(|f| f.image());
         let full = egui::epaint::ImageDelta::full(
@@ -468,7 +487,7 @@ fn render_every_view() {
         }
         prepare(&mut rig);
         rig.settle();
-        let (w, h) = (size.x as u32, size.y as u32);
+        let (w, h) = ((size.x * scale) as u32, (size.y * scale) as u32);
         let texture = offscreen(&state, w, h);
         let view = texture.create_view(&Default::default());
         let mut encoder = state.device.create_command_encoder(&Default::default());
@@ -489,8 +508,8 @@ fn render_every_view() {
         image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).unwrap();
         if name == "bench" {
             let t = rig.app.history[0].clone();
-            let v = bench::verdict(&t, None, Lang(true));
-            let png = picture(&state, &t, &v, "PC, port 5", Lang(true)).unwrap();
+            let v = bench::verdict(&t, None, Lang(pl));
+            let png = picture(&state, &t, &v, "PC, port 5", Lang(pl)).unwrap();
             std::fs::write(dir.join("card.png"), png).unwrap();
         }
     }
