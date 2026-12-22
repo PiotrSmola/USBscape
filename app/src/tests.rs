@@ -200,7 +200,8 @@ fn search_keeps_the_focus_while_the_page_changes() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
     rig.click("Speed test");
     rig.settle();
-    rig.click_at(pos2(1300., 32.));
+    // Inside the field on every system. Windows has window buttons beside it.
+    rig.click_at(pos2(1230., 32.));
     for c in ["s", "s", "d"] {
         rig.frame(vec![Event::Text(c.into())]);
         rig.frame(vec![]);
