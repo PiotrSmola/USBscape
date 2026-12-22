@@ -154,6 +154,10 @@ impl App {
     }
     /// The page fades out under the navigation. There is no bar.
     fn fade(&self, ui: &Ui, r: Rect) {
+        self.strip(ui, r, [(0., 1.), (TOP - 16., 1.), (TOP - 2., 0.)]);
+    }
+    /// The background again, over the page. Heights with how much covers there.
+    pub fn strip(&self, ui: &Ui, r: Rect, ends: [(f32, f32); 3]) {
         let id = ui
             .ctx()
             .data(|d| d.get_temp::<Option<TextureId>>(Id::new("paper")));
@@ -164,7 +168,6 @@ impl App {
         } else {
             self.pal.paper
         };
-        let ends = [(0., 1.), (TOP - 16., 1.), (TOP - 2., 0.)];
         for (y, alpha) in ends {
             for x in [0., 1.] {
                 mesh.vertices.push(epaint::Vertex {
