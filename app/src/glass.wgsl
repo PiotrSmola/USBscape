@@ -1,37 +1,107 @@
-// Local coordinates are in logical points. Refract the dotted canvas analytically
-// so glass has no extra full-window render target on integrated graphics.
-struct Glass { size: vec2f, radius: f32, quality: f32, tint: vec4f, origin: vec2f, dark:f32, panel:f32 }
-@group(0) @binding(0) var<uniform> g: Glass;
-struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
-@vertex fn vs(@builtin(vertex_index) n:u32) -> Out {
-    let v=vec2f(f32((n<<1u)&2u),f32(n&2u));
-    return Out(vec4f(2.*v.x-1.,1.-2.*v.y,0.,1.),v);
+// Every piece of glass is one draw: up to six rounded shapes joined with a
+// smooth minimum, a bezel that bends light (Snell, n = 1.5), dispersion, tint,
+// rim light and shadow. The scene below is a texture of what egui painted.
+struct Params {
+    screen: vec4<f32>, // width, height in pixels, pixels per point, shape count
+    look: vec4<f32>,   // bezel width, joint softness, refraction 0/1, shadow
+    tint: vec4<f32>,   // rgb, rim strength
+    box: array<vec4<f32>, 6>, // centre, half size
+    opt: array<vec4<f32>, 6>, // corner radius, zoom, tint amount, blur amount
+    more: vec4<f32>,   // y where the shadow has to end, least tint, brightness to reach
 }
-fn sdf(p:vec2f)->f32 {
-    let q=abs(p)-g.size*0.5+g.radius;
-    return min(max(q.x,q.y),0.)+length(max(q,vec2f(0.)))-g.radius;
+@group(0) @binding(0) var<uniform> u: Params;
+@group(0) @binding(1) var scene: texture_2d<f32>;
+@group(0) @binding(2) var frosted: texture_2d<f32>;
+@group(0) @binding(3) var smp: sampler;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
-fn dot_grid(p:vec2f)->f32 {
-    let d=length(fract((p-12.)/24.+0.5)*24.-12.);
-    return 1.-smoothstep(0.25,2.,d);
+fn one(p: vec2<f32>, i: u32) -> f32 {
+    let r = u.opt[i].x;
+    let q = abs(p - u.box[i].xy) - u.box[i].zw + r;
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
-@fragment fn fs(i:Out)->@location(0) vec4f {
-    let p=(i.uv-0.5)*g.size;
-    let d=-sdf(p);
-    let n=normalize(vec2f(sdf(p+vec2f(.5,0.))-sdf(p-vec2f(.5,0.)),sdf(p+vec2f(0.,.5))-sdf(p-vec2f(0.,.5)))+vec2f(.00001));
-    let t=clamp(d/min(32.,g.size.y*.42),.001,1.);
-    let h=pow(1.-pow(1.-t,4.),.25);
-    let a=atan(pow((1.-t)/h,3.));
-    let full=step(1.5,g.quality);
-    let offset=n*(tan(a-asin(sin(a)/1.5))*24.*full);
-    let pos=g.origin+i.uv*g.size;
-    let dispersion=vec3f(dot_grid(pos-offset*.85),dot_grid(pos-offset),dot_grid(pos-offset*1.15));
-    let fresnel=pow(1.-t,3.);
-    let light=clamp(dot(n,vec2f(-.5,-.866))*.38+.58,0.,1.);
-    let rim=(1.-smoothstep(.2,1.8,d))*.65;
-    let shine=full*(fresnel*(.32+.45*light)+.07*(1.-i.uv.y)-.06*sin(t*3.14159))+rim;
-    var c=mix(g.tint.rgb,vec3f(1.),shine*(1.-g.dark*.66));
-    c-=full*dispersion*fresnel*.14;
-    let alpha=mix(g.tint.a,1.,rim)*(smoothstep(-.65,.65,d));
-    return vec4f(c*alpha,alpha);
+fn field(p: vec2<f32>) -> f32 {
+    var d = one(p, 0u);
+    let k = u.look.y;
+    for (var i = 1u; i < u32(u.screen.w); i++) {
+        let e = one(p, i);
+        let h = max(k - abs(d - e), 0.0) / k;
+        d = min(d, e) - h * h * k * 0.25;
+    }
+    return d;
+}
+fn look_up(p: vec2<f32>, blur: f32) -> vec3<f32> {
+    let uv = p * u.screen.z / u.screen.xy;
+    let sharp = textureSampleLevel(scene, smp, uv, 0.0).rgb;
+    let soft = textureSampleLevel(frosted, smp, uv, 0.0).rgb;
+    return mix(sharp, soft, blur);
+}
+@fragment
+fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = pos.xy / u.screen.z;
+    let d = field(p);
+    let cover = clamp(0.5 - d * u.screen.z, 0.0, 1.0);
+    let below = max(field(p - vec2<f32>(0.0, 9.0)) + 4.0, 0.0);
+    let room = 1.0 - smoothstep(u.more.x - 12.0, u.more.x, p.y);
+    let shadow = u.look.w * exp(-below * below / 900.0) * (1.0 - cover) * room;
+    if (cover == 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, shadow);
+    }
+    let e = vec2<f32>(0.5, 0.0);
+    let g = vec2<f32>(field(p + e.xy) - field(p - e.xy), field(p + e.yx) - field(p - e.yx));
+    let n = g / max(length(g), 0.0001);
+    // Options of the nearest shapes, blended across a joint.
+    var opt = vec4<f32>(0.0);
+    var q = p;
+    var sum = 0.0;
+    for (var i = 0u; i < u32(u.screen.w); i++) {
+        let w = exp(-clamp(one(p, i), -40.0, 40.0) / 5.0);
+        sum += w;
+        opt += u.opt[i] * w;
+        q += (u.box[i].xy - p) * (1.0 - 1.0 / u.opt[i].y) * w;
+    }
+    opt /= sum;
+    q = p + (q - p) / sum;
+
+    // Squircle bezel: the surface is steep at the rim and flat inside.
+    let bezel = u.look.x;
+    let t = clamp(-d / bezel, 0.0, 1.0);
+    let s = 1.0 - t;
+    let s4 = min(s * s * s * s, 0.9995);
+    let height = pow(1.0 - s4, 0.25);
+    let slope = s * s * s / pow(1.0 - s4, 0.75) * 0.9;
+    let angle = atan(slope);
+    let bend = tan(angle - asin(sin(angle) / 1.5));
+    let shift = -n * (bezel * 0.75 * height + 9.0) * bend * u.look.z;
+    let inner = smoothstep(0.0, 1.0, t);
+    let blur = opt.w * mix(mix(0.92, 0.4, u.look.z), 1.0, inner);
+    var c = look_up(q + shift, blur);
+    if (u.look.z > 0.0 && t < 1.0) {
+        c.r = look_up(q + shift * 0.85, blur).r;
+        c.b = look_up(q + shift * 1.15, blur).b;
+    }
+    let grey = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    c = clamp(mix(vec3<f32>(grey), c, mix(1.15, 1.45, u.look.z)), vec3<f32>(0.0), vec3<f32>(1.0));
+    // Little tint over a background of the same tone and more over the opposite
+    // one, decided for every spot, so that text stays readable anywhere.
+    let luma = vec3<f32>(0.299, 0.587, 0.114);
+    let behind = dot(textureSampleLevel(frosted, smp, (q + shift) * u.screen.z / u.screen.xy, 0.0).rgb, luma);
+    let own = dot(u.tint.rgb, luma);
+    let goal = u.more.z;
+    let need = clamp((goal - behind) / (own - goal + sign(own - goal) * 0.001) , 0.0, 100.0);
+    let amount = max(u.more.y, need / (1.0 + need)) * opt.z;
+    c = mix(c, u.tint.rgb, min(amount, 1.0) * mix(0.42, 1.0, inner));
+
+    // Light comes from the top left and leaves at the bottom right.
+    let facing = dot(n, vec2<f32>(-0.55, -0.835));
+    let rim = u.tint.w;
+    let broad = exp(d / 5.0) * (0.10 + 0.30 * max(facing, 0.0) + 0.14 * max(-facing, 0.0));
+    let edge = exp(d / 1.1) * (0.30 + 0.70 * facing * facing);
+    c -= vec3<f32>(0.055) * exp(d / 13.0) * max(-facing, 0.0);
+    c = mix(c, vec3<f32>(1.0), clamp((broad + edge) * rim, 0.0, 0.96));
+    return vec4<f32>(c * cover, cover + shadow);
 }

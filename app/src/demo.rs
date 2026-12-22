@@ -1,69 +1,347 @@
-//! An opt-in capture for UI exploration. Fictitious volumes have no device
-//! identifiers accepted by any platform and the replay path disables all I/O.
+//! Sample data for `--demo`: a computer, history and simulated tests. Nothing
+//! here can reach real hardware, and nothing is saved.
+use crate::*;
+use disk_bench::{MIB, Metric, Phase, Report};
+use storage::{Cable, Change, Event};
 use usb_core::*;
-pub fn capture() -> Capture {
+use worker::{Mail, Msg};
+
+pub fn capture(pl: bool) -> Capture {
     use Speed::*;
-    let hub = |name: &str, n: u16| Hub {
+    let l = Lang(pl);
+    let hub = |name: &str, id: &str, n: u16| Hub {
         name: name.into(),
-        path: name.into(),
+        path: id.into(),
         usb3: true,
         ports: (1..=n)
             .map(|number| Port {
-                key: format!("{name}#{number}"),
-                hub_path: name.into(),
+                key: format!("{id}#USB({number})"),
+                hub_path: id.into(),
                 number,
-                usb3: true,
                 ..Default::default()
             })
             .collect(),
         ..Default::default()
     };
-    let dev = |name: &str, speed| Device {
+    let dev = |name: &str, id: u16, speed, codes: &[[u8; 3]], draw: u16| Device {
         id: Identity {
             name: name.into(),
-            instance: format!("demo-{name}"),
+            instance: format!("USB\\DEMO\\{id:04X}"),
+            manufacturer: "Example".into(),
+            codes: codes.to_vec(),
+            facts: Some(Details {
+                power_ma: Some(draw),
+                serial: format!("DEMO{id:04X}"),
+                ..Default::default()
+            }),
             ..Default::default()
         },
         speed,
         max_speed: speed,
         status: 1,
         vid: 0x1234,
-        pid: 1,
+        pid: id,
         ..Default::default()
     };
-    let disk = |name: &str, drive: &str, speed, total| {
-        let mut d = dev(name, speed);
-        d.class = 8;
+    let disk = |name: &str, id, drive: &str, speed, total: u64, free, draw| {
+        let mut d = dev(name, id, speed, &[[8, 6, 80]], draw);
         d.id.volumes.push(Volume {
             drive: drive.into(),
             guid: format!("demo-{drive}"),
             fs: "exFAT".into(),
             total,
-            free: total / 2,
+            free,
             sector: 512,
             ..Default::default()
         });
         d
     };
-    let mut hub1 = hub("USB 3.2 · xHCI", 6);
-    hub1.ports[0].device = Some(dev("Wireless mouse", Full));
-    hub1.ports[1].device = Some(dev("Keyboard", Full));
-    let mut flash = disk("Flash Drive 64 GB", "E:", High, 64_000_000_000);
+    let mut a = hub(
+        "Intel(R) USB 3.20 eXtensible Host Controller - 1.20 (Microsoft)",
+        "PCI1",
+        6,
+    );
+    for i in [3, 4, 5] {
+        a.ports[i].usb3 = true;
+    }
+    let mouse = l.t("Wireless mouse", "Mysz bezprzewodowa");
+    a.ports[0].device = Some(dev(mouse, 1, Full, &[[3, 1, 2]], 100));
+    let keys = l.t("Keyboard", "Klawiatura");
+    a.ports[1].device = Some(dev(keys, 2, Full, &[[3, 1, 1]], 100));
+    let mut flash = disk(
+        l.t("USB stick 64 GB", "Pendrive 64 GB"),
+        3,
+        "E:",
+        High,
+        64_000_000_000,
+        31_000_000_000,
+        300,
+    );
     flash.max_speed = Super;
-    hub1.ports[2].device = Some(flash);
-    let mut sub = hub("USB Hub", 4);
-    sub.ports[0].device = Some(dev("HD Camera", High));
-    sub.ports[1].device = Some(dev("ST-Link · COM5", Full));
-    let mut hd = dev("USB 3 Hub", Super);
-    hd.hub = Some(sub);
-    hub1.ports[3].device = Some(hd);
-    let mut hub2 = hub("USB-C · xHCI", 2);
-    hub2.ports[0].type_c = true;
-    hub2.ports[1].type_c = true;
-    hub2.ports[0].device = Some(disk("SSD 1 TB", "F:", Plus, 1_000_000_000_000));
-    hub2.ports[1].device = Some(dev("Dock", Plus));
+    a.ports[2].device = Some(flash);
+    let mut inner = hub("USB Hub", "PCI1#USB(4)", 4);
+    inner.bus_powered = true;
+    let cam = l.t("Webcam", "Kamera internetowa");
+    inner.ports[0].device = Some(dev(cam, 4, High, &[[14, 1, 0], [1, 1, 0]], 500));
+    let mut link = dev("ST-Link", 5, Full, &[[255, 255, 255]], 100);
+    link.id
+        .interfaces
+        .push("Ports · STMicroelectronics Virtual COM Port (COM5)".into());
+    inner.ports[1].device = Some(link);
+    let mut h = dev("Hub USB 3", 6, Super, &[[9, 0, 0]], 0);
+    h.hub = Some(inner);
+    a.ports[3].device = Some(h);
+    let mut b = hub(
+        "AMD USB 3.10 eXtensible Host Controller - 1.10 (Microsoft)",
+        "PCI2",
+        2,
+    );
+    for p in &mut b.ports {
+        (p.type_c, p.usb3) = (true, true);
+    }
+    let ssd = l.t("SSD drive 1 TB", "Dysk SSD 1 TB");
+    b.ports[0].device = Some(disk(
+        ssd,
+        7,
+        "F:",
+        Plus,
+        1_000_000_000_000,
+        412_000_000_000,
+        896,
+    ));
+    let mut dock = dev(
+        l.t("Docking station", "Stacja dokująca"),
+        8,
+        Plus,
+        &[[9, 0, 0]],
+        0,
+    );
+    let mut inner = hub("Dock", "PCI2#USB(2)", 3);
+    let net = l.t("Network adapter", "Karta sieciowa");
+    inner.ports[0].device = Some(dev(net, 9, Super, &[[2, 13, 0]], 240));
+    let sound = l.t("Headset", "Słuchawki");
+    inner.ports[1].device = Some(dev(sound, 10, Full, &[[1, 1, 0]], 100));
+    dock.hub = Some(inner);
+    b.ports[1].device = Some(dock);
     Capture {
-        native: vec![hub1, hub2],
+        native: vec![a, b],
         ..Default::default()
     }
+}
+fn metrics(read: f64, write: f64, small: f64) -> Vec<Metric> {
+    [
+        (false, MIB as u32, 8, read),
+        (true, MIB as u32, 8, write),
+        (false, 4096, 32, read * small),
+        (true, 4096, 32, write * small * 1.2),
+    ]
+    .into_iter()
+    .map(|(write, block, queue, mbs)| Metric {
+        write,
+        block,
+        queue,
+        mbs,
+        iops: mbs * 1e6 / f64::from(block),
+        min: mbs * 0.97,
+        max: mbs * 1.02,
+    })
+    .collect()
+}
+fn wave(t: f32, base: f32) -> f32 {
+    base * (1. + 0.006 * (t * 1.9).sin() + 0.004 * (t * 5.3).cos())
+}
+fn endurance() -> Vec<Sample> {
+    (1..=360)
+        .map(|i| {
+            let second = i as f32 * 0.25;
+            let mbs = match second {
+                s if s < 1. => 650. + 280. * s,
+                s if s < 40. => wave(s, 950.),
+                s => wave(s, 420.),
+            };
+            Sample {
+                second,
+                mbs,
+                write: true,
+            }
+        })
+        .collect()
+}
+/// Fill history, the connection log and labels.
+pub fn furnish(app: &mut App) {
+    let l = app.lang;
+    let now = storage::now();
+    let snap = app.snap.clone();
+    let device = |i: usize| {
+        snap.volumes()
+            .get(i)
+            .map(|v| (v.1.key(), v.1.id.name.clone()))
+    };
+    let (Some(stick), Some(ssd)) = (device(0), device(1)) else {
+        return;
+    };
+    for (key, name) in [
+        ("PCI1#USB(1)", l.t("back", "tył")),
+        ("PCI1#USB(2)", l.t("back", "tył")),
+        ("PCI1#USB(3)", l.t("front", "przód")),
+        ("PCI1#USB(4)", l.t("back", "tył")),
+        ("PCI2#USB(1)", l.t("left", "lewy")),
+        ("PCI2#USB(2)", l.t("right", "prawy")),
+    ] {
+        let label = Label {
+            name: name.into(),
+            ..Default::default()
+        };
+        app.labels.insert(key.into(), label);
+    }
+    let hour = 3_600_000;
+    let test = |ago: u64, d: &(String, String), port: &str, speed, r, w, small, profile| Record {
+        timestamp: now - ago,
+        name: d.1.clone(),
+        device: d.0.clone(),
+        port: port.into(),
+        speed,
+        result: Report {
+            profile,
+            bytes: 1024 * MIB,
+            metrics: metrics(r, w, small),
+            samples: if profile == Profile::Endurance {
+                endurance()
+            } else {
+                vec![]
+            },
+        },
+    };
+    use {Profile::*, Speed::*};
+    app.history = vec![
+        test(
+            hour / 2,
+            &ssd,
+            "PCI2#USB(1)",
+            Plus,
+            1012.,
+            948.,
+            0.24,
+            Endurance,
+        ),
+        test(
+            5 * hour,
+            &stick,
+            "PCI1#USB(3)",
+            High,
+            38.4,
+            21.7,
+            0.09,
+            Quick,
+        ),
+        test(
+            28 * hour,
+            &ssd,
+            "PCI1#USB(4)",
+            Super,
+            431.,
+            402.,
+            0.3,
+            Standard,
+        ),
+        test(
+            50 * hour,
+            &ssd,
+            "PCI1#USB(3)",
+            High,
+            41.2,
+            38.6,
+            0.5,
+            Standard,
+        ),
+        test(
+            75 * hour,
+            &stick,
+            "PCI1#USB(5)",
+            Super,
+            148.,
+            62.5,
+            0.06,
+            Standard,
+        ),
+    ];
+    let log = |min: u64, d: &(String, String), port: &str, change, speed| Event {
+        timestamp: now - min * 60_000,
+        change,
+        device: d.0.clone(),
+        name: d.1.clone(),
+        port: port.into(),
+        speed,
+        failed: false,
+    };
+    app.log.clear();
+    for i in 0..6 {
+        let at = 4 + i * 9;
+        app.log
+            .push(log(at, &stick, "PCI1#USB(3)", Change::Connected, High));
+        app.log.push(log(
+            at + 1,
+            &stick,
+            "PCI1#USB(3)",
+            Change::Disconnected,
+            High,
+        ));
+    }
+    app.log
+        .push(log(95, &ssd, "PCI2#USB(1)", Change::Changed, Plus));
+    app.log
+        .push(log(96, &ssd, "PCI2#USB(1)", Change::Connected, Super));
+    let cable = |ago, label: &str, speed, read, write| Cable {
+        timestamp: now - ago,
+        label: label.into(),
+        device: ssd.0.clone(),
+        name: ssd.1.clone(),
+        port: "PCI2#USB(1)".into(),
+        speed,
+        max_speed: Plus,
+        read: Some(read),
+        write: Some(write),
+    };
+    app.cables = vec![
+        cable(hour, l.t("From the box", "Z pudełka"), Plus, 1012., 948.),
+        cable(
+            hour + 90_000,
+            l.t("From the phone", "Od telefonu"),
+            High,
+            41.2,
+            38.6,
+        ),
+    ];
+}
+/// A test with made-up numbers that behaves like a real one.
+pub fn measure(mut t: TestTarget, stop: &AtomicBool, mail: &Mail) {
+    let limit = t.record.speed.reference_mbs() as f32 * 0.93;
+    let steps = 48;
+    let mut samples = Vec::new();
+    for i in 1..=steps {
+        std::thread::sleep(Duration::from_millis(90));
+        if stop.load(Ordering::Relaxed) {
+            mail.send(Msg::Finished(Err(Failure::Cancelled)));
+            return;
+        }
+        let write = i <= steps / 2;
+        let second = i as f32 * 0.25;
+        let sample = Sample {
+            second,
+            mbs: wave(second, if write { limit * 0.94 } else { limit }),
+            write,
+        };
+        samples.push(sample.clone());
+        mail.send(Msg::Progress(Progress {
+            phase: if write { Phase::Write } else { Phase::Read },
+            block: MIB as u32,
+            queue: 8,
+            fraction: i as f32 / steps as f32,
+            sample: Some(sample),
+        }));
+    }
+    t.record.timestamp = storage::now();
+    t.record.result.metrics = metrics(limit.into(), f64::from(limit) * 0.94, 0.24);
+    t.record.result.samples = samples;
+    mail.send(Msg::Finished(Ok(t.record)));
 }

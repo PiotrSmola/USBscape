@@ -1,7 +1,4 @@
-use crate::Action;
-#[cfg(windows)]
-use egui::Context;
-use std::sync::mpsc::Sender;
+//! What differs between systems: tray, window placement, GPU choice, folders.
 #[cfg(windows)]
 mod ffi;
 #[cfg(windows)]
@@ -9,7 +6,33 @@ pub use ffi::*;
 
 #[cfg(unix)]
 mod desktop {
-    use super::*;
+    use crate::{Mail, Place, Surface};
+    use egui::{Rect, pos2, vec2};
+    use std::{
+        path::PathBuf,
+        process::Command,
+        sync::mpsc::{Receiver, RecvTimeoutError},
+        time::Duration,
+    };
+
+    pub type Gpu = ();
+    pub fn prepare() {}
+    pub fn stop() {}
+    pub fn close() {}
+    pub fn live(_: bool, _: bool, _: &Mail) {}
+    pub fn latest() -> Option<crate::glass::Shot> {
+        None
+    }
+    pub fn wake() {}
+    pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
+        match limit {
+            Some(t) => inbox.recv_timeout(t),
+            None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        }
+    }
+    pub fn room() -> egui::Vec2 {
+        egui::Vec2::INFINITY
+    }
     pub fn first() -> bool {
         true
     }
@@ -22,34 +45,67 @@ mod desktop {
     pub fn effects() -> (bool, bool, bool) {
         (true, true, true)
     }
-    pub fn start(
-        _: &eframe::CreationContext<'_>,
-        _: Sender<Action>,
-        _: &storage::Settings,
-    ) -> bool {
+    pub fn start(_: &Mail, _: &storage::Settings) -> bool {
         false
     }
-    pub fn style(_: bool) {}
-    pub fn anchor(_: f32) -> egui::Pos2 {
-        egui::pos2(40., 40.)
-    }
-    pub fn status(_: u8, _: Option<&str>) {}
+    pub fn status(_: u8) {}
     pub fn configure(_: &storage::Settings) {}
     pub fn autostart(_: bool) -> bool {
         false
     }
-    pub fn manager() {
-        let _ = std::process::Command::new(if cfg!(target_os = "macos") {
+    pub fn accepts_toast() -> bool {
+        false
+    }
+    pub fn trim() {}
+    pub fn pin(_: bool) {}
+    pub fn style(_: &eframe::CreationContext<'_>, _: Surface) {}
+    pub fn gpu(_: &mut Option<Gpu>) -> egui_wgpu::WgpuConfiguration {
+        Default::default()
+    }
+    /// Only for `--panel` and `--toast`, there is no tray here.
+    pub fn place(surface: Surface) -> Place {
+        let panel = surface == Surface::Panel;
+        let pane = egui::Vec2::from(if panel { crate::PANEL } else { crate::TOAST });
+        let pane = Rect::from_min_size(pos2(24., 24.), pane);
+        let icon = Rect::from_center_size(
+            pos2(pane.right() - 190., pane.bottom() + 40.),
+            vec2(32., 40.),
+        );
+        Place {
+            size: pane.size() + vec2(48., if panel { 88. } else { 48. }),
+            pane,
+            icon: panel.then_some(icon),
+            behind: None,
+        }
+    }
+    fn open(what: &std::ffi::OsStr) {
+        let program = if cfg!(target_os = "macos") {
             "open"
         } else {
             "xdg-open"
-        })
-        .arg(if cfg!(target_os = "macos") {
+        };
+        // Wait on a thread, so that no zombie process is left behind.
+        if let Ok(mut c) = Command::new(program).arg(what).spawn() {
+            std::thread::spawn(move || c.wait());
+        }
+    }
+    pub fn manager() {
+        open(std::ffi::OsStr::new(if cfg!(target_os = "macos") {
             "/System/Applications/Utilities/System Information.app"
         } else {
             "/sys/bus/usb/devices"
-        })
-        .spawn();
+        }))
+    }
+    pub fn reveal(path: &std::path::Path) {
+        open(path.parent().unwrap_or(path).as_os_str())
+    }
+    pub fn pictures() -> Option<PathBuf> {
+        let named = Command::new("xdg-user-dir").arg("PICTURES").output().ok();
+        let named = named.and_then(|o| String::from_utf8(o.stdout).ok());
+        let named = named
+            .map(|s| PathBuf::from(s.trim()))
+            .filter(|p| p.is_absolute());
+        named.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join("Pictures")))
     }
 }
 #[cfg(unix)]
