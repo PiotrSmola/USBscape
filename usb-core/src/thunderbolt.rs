@@ -346,7 +346,10 @@ mod tests {
         for n in [1, 3] {
             fs::create_dir_all(dir.join(format!("0-0/usb4_port{n}"))).unwrap();
         }
-        put("0-0:1.1", &[("vendor", "0x1")]);
+        // Windows has no such file names, and never reads this folder.
+        if cfg!(unix) {
+            put("0-0:1.1", &[("vendor", "0x1")]);
+        }
         let fast = [
             ("rx_speed", "20.0 Gb/s"),
             ("tx_speed", "20.0 Gb/s"),
