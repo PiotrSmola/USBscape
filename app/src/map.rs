@@ -759,6 +759,9 @@ impl App {
                 self.select(&k)
             }
         }
+        // Slabs further down fade out under the legend.
+        let h = r.height();
+        self.strip(ui, r, [(h - 84., 0.), (h - 62., 1.), (h, 1.)]);
         self.legend(&p, r);
     }
     /// Speed of a device in a few words.
