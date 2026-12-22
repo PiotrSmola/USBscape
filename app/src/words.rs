@@ -157,7 +157,7 @@ impl App {
         let kind = if p.type_c { usb } else { plain };
         let mut s = format!("{kind} {}", p.number);
         if let Some(l) = self.labels.get(&p.key).filter(|l| !l.name.is_empty()) {
-            s += &format!(" · {}", l.name);
+            s += &format!(", {}", l.name);
         }
         s
     }
@@ -407,7 +407,7 @@ impl App {
         if parts.len() == 1 {
             parts.push(self.lang.kind(d.kind()).into())
         }
-        parts.join(" · ")
+        parts.join("  ")
     }
 }
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! Settings: a label on the left, words to choose from on the right.
-use crate::{theme::*, widgets::*, *};
+use crate::{art::*, theme::*, widgets::*, *};
 use egui::*;
 
 impl App {
@@ -16,28 +16,25 @@ impl App {
     }
     pub fn settings_view(&mut self, ui: &mut Ui, r: Rect) {
         let (l, pal) = (self.lang, self.pal);
-        let width = (r.width() - 48.).min(860.);
-        let left = ((r.width() - width) * 0.5).max(24.);
-        let area = Rect::from_min_max(pos2(left, 0.), pos2(left + width, r.bottom()));
-        scroll(ui, "settings", area, |ui, r| {
+        let pane = history::page(r, 1000.);
+        self.sheet(ui, pane);
+        scroll(ui, "settings", pane.shrink2(vec2(36., 2.)), |ui, r| {
             let p = ui.painter().clone();
-            let mut y = r.top() + 119.;
-            let x = r.left() + 250.;
-            text(
-                &p,
-                pos2(r.left(), y),
-                l.t("Settings", "Ustawienia"),
-                32.,
-                true,
-                pal.ink,
-            );
-            y += 42.;
-            let line = |y: &mut f32, name: &str| {
-                p.hline(r.x_range(), *y, Stroke::new(1.0_f32, pal.line));
-                text(&p, pos2(r.left(), *y + 26.), name, 14., true, pal.ink);
-                *y += 52.;
-                pos2(x, *y - 26.)
+            let mut y = r.top() + 20.;
+            // Groups on the left, their settings on the right.
+            let first = r.width() * 0.24;
+            let second = first + if r.width() > 860. { 190. } else { 150. };
+            let x = r.left() + second;
+            let group = |y: &mut f32, name: &str| {
+                text(&p, pos2(r.left(), *y + 23.), name, 19., true, pal.ink);
             };
+            let line = |y: &mut f32, name: &str| {
+                let at = pos2(r.left() + first, *y + 23.);
+                cropped(&p, at, name, 13.5, second - first - 12., false, pal.sub);
+                *y += 46.;
+                pos2(x, *y - 23.)
+            };
+            group(&mut y, l.t("Look", "Wygląd"));
             let at = line(&mut y, "Język / Language");
             let items = [(true, "Polski"), (false, "English")];
             words(ui, "lang", at, &mut self.settings.polish, &items, pal);
@@ -92,12 +89,24 @@ impl App {
                 pal,
             );
             y += self.clarity_note(&p, pos2(at.x, at.y + 18.), r.right() - at.x) + 2.;
+            let at = line(&mut y, l.t("Map", "Mapa"));
+            let names = [
+                (false, l.t("Simple", "Prosta")),
+                (true, l.t("Everything", "Ze szczegółami")),
+            ];
+            let before = self.settings.expert;
+            words(ui, "mode", at, &mut self.settings.expert, &names, pal);
+            if before != self.settings.expert {
+                self.map.fit = true;
+                self.technical = self.settings.expert;
+            }
             let at = line(&mut y, l.t("Motion", "Ruch"));
             let s = l.t("Animate changes on the map", "Animuj zmiany na mapie");
             toggle(ui, at, &mut self.settings.motion, s, pal);
             if self.tray || self.demo {
-                let title = l.t("Background", "Praca w tle");
-                let at = line(&mut y, title);
+                y += 26.;
+                group(&mut y, l.t("Background", "Praca w tle"));
+                let at = line(&mut y, l.t("Behaviour", "Zachowanie"));
                 let s = l.t("Start with Windows", "Uruchamiaj z systemem");
                 toggle(ui, at, &mut self.settings.autostart, s, pal);
                 y += 34.;
@@ -121,6 +130,8 @@ impl App {
                 field(ui, "shortcut", area, &mut key, "U", pal);
                 self.settings.hotkey = one_letter(&key, &self.settings.hotkey);
             }
+            y += 26.;
+            group(&mut y, l.t("Computer", "Komputer"));
             let at = line(&mut y, l.t("Ports on the case", "Porty na obudowie"));
             let s = l.t("Show the layout", "Pokaż rozmieszczenie");
             toggle(ui, at, &mut self.case, s, pal);
@@ -145,8 +156,8 @@ impl App {
                 r.right() - x,
                 pal.sub,
             );
-            let at = line(&mut y, "USBscape");
-            let s = format!("{} {}", l.t("version", "wersja"), env!("CARGO_PKG_VERSION"));
+            let at = line(&mut y, l.t("Program", "Program"));
+            let s = format!("USBscape {}", env!("CARGO_PKG_VERSION"));
             let w = text(&p, at, &s, 13.5, false, pal.ink);
             if self.tray {
                 let s = l.t("Quit", "Zakończ");
@@ -167,8 +178,8 @@ impl App {
         );
         para(&p, pos2(r.left(), y), s, 13., false, r.width(), pal.sub);
         let case = rect(r.left(), y + 30., r.width() - 6., 250.);
-        let edge = Stroke::new(2.0_f32, pal.ink);
-        p.rect(case, 22, pal.card, edge, StrokeKind::Inside);
+        let edge = Stroke::new(1.0_f32, pal.line);
+        p.rect(case, map::CORNER, pal.hover, edge, StrokeKind::Inside);
         let inner = case.shrink2(vec2(74., 34.));
         let snap = self.snap.clone();
         let external: Vec<_> = snap
@@ -188,26 +199,19 @@ impl App {
             let res = ui
                 .interact(area, id, Sense::click_and_drag())
                 .on_hover_cursor(CursorIcon::Grab);
-            let color = match &port.device {
-                Some(d) if d.limited() || d.failed() => ORANGE,
-                Some(d) => pal.speed(d.speed),
-                None => pal.faint,
+            let plugged = match &port.device {
+                Some(d) if d.limited() || d.failed() => Plugged::Plug(ORANGE),
+                Some(d) => Plugged::Plug(pal.speed(d.speed)),
+                None => Plugged::Nothing(port.usb3),
             };
             if res.hovered() || res.dragged() {
                 p.rect_filled(area, 10, pal.hover);
             }
-            let socket = Rect::from_center_size(c - vec2(0., 9.), vec2(36., 18.));
-            icons::socket(
-                &p,
-                socket,
-                color,
-                pal.card,
-                port.type_c,
-                port.device.is_some(),
-            );
+            let at = Rect::from_center_size(c - vec2(0., 10.), vec2(46., 20.));
+            socket(&p, at, plugged, port.type_c, pal);
             let name = self.port_name(port);
             let g = galley(&p, &name, 12., port.device.is_some(), pal.ink, 128.);
-            p.galley(c + vec2(g.size().x * -0.5, 5.), g, pal.ink);
+            p.galley(c + vec2(g.size().x * -0.5, 6.), g, pal.ink);
             if res.dragged()
                 && let Some(at) = res.interact_pointer_pos()
             {

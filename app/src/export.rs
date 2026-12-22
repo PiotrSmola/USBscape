@@ -181,15 +181,8 @@ fn card(p: &Painter, t: &Record, v: &bench::Verdict, place: &str, l: Lang, pal: 
     let r = Rect::from_min_size(Pos2::ZERO, CARD);
     p.rect_filled(r, 0, pal.paper);
     let inner = Rect::from_min_max(pos2(80., 34.), r.max - vec2(48., 40.));
-    let y = bench::headline(p, inner, 34., v, pal) + 26.;
-    bench::metrics(
-        p,
-        rect(inner.left(), y, inner.width(), 72.),
-        &t.result,
-        l,
-        pal,
-    );
-    let top = y + 104.;
+    let y = bench::headline(p, inner, 44., v, pal) + 26.;
+    let top = bench::metrics(p, inner.with_min_y(y), &t.result, t.speed, l, pal) + 6.;
     if t.result.samples.len() > 3 {
         let area = Rect::from_min_max(
             pos2(inner.left(), top),
@@ -220,7 +213,7 @@ fn card(p: &Painter, t: &Record, v: &bench::Verdict, place: &str, l: Lang, pal: 
         .map(|d| d.format("%d.%m.%Y %H:%M").to_string())
         .unwrap_or_default();
     let s = format!(
-        "{place} · {} · {} · {when}",
+        "{place}, {}, {}, {when}",
         t.speed.label(),
         l.profile(t.result.profile)
     );

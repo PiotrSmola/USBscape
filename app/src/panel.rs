@@ -1,5 +1,5 @@
 //! The tray panel and the notification, both on glass over the real desktop.
-use crate::{glass::*, icons::*, theme::*, widgets::*, *};
+use crate::{art::*, glass::*, icons::*, theme::*, widgets::*, *};
 use egui::*;
 
 impl App {
@@ -295,14 +295,8 @@ impl App {
             let c = if bad { ORANGE } else { pal.speed(d.speed) };
             let x = r.left() + depth as f32 * 22.;
             let mid = area.center().y;
-            socket(
-                p,
-                rect(x, mid - 6., 24., 12.),
-                c,
-                pal.card,
-                port.type_c,
-                true,
-            );
+            let at = rect(x, mid - 7., 31., 14.);
+            socket(p, at, Plugged::Plug(c), port.type_c, pal);
             let ink = if bad { pal.warn } else { pal.ink };
             let bold = on || bad;
             let speed = match on {
@@ -311,8 +305,8 @@ impl App {
             };
             let c = if bold { ink } else { pal.sub };
             let w = right(p, pos2(area.right(), mid), &speed, 13., bold, c);
-            let room = area.right() - x - 36. - w - 10.;
-            cropped(p, pos2(x + 36., mid), &d.id.name, 13.5, room, bold, ink);
+            let room = area.right() - x - 43. - w - 10.;
+            cropped(p, pos2(x + 43., mid), &d.id.name, 13.5, room, bold, ink);
             y += 34.;
             if let Some(h) = d.hub.as_ref().filter(|_| depth < 5) {
                 y = self.panel_hub(ui, r, y, h, depth + 1);

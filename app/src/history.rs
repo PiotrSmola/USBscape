@@ -1,5 +1,5 @@
 //! Past tests and the connection log.
-use crate::{theme::*, widgets::*, *};
+use crate::{theme::*, widgets::*, window::TOP, *};
 use egui::*;
 use usb_core::Speed;
 
@@ -31,24 +31,33 @@ pub fn spans(log: &[storage::Event], device: &str, from: u64, now: u64) -> Vec<(
     }
     out
 }
+/// The pane of a page, in the middle of a wide window.
+pub fn page(r: Rect, widest: f32) -> Rect {
+    let w = (r.width() - 40.).min(widest);
+    let x = r.center().x - w * 0.5;
+    Rect::from_min_max(pos2(x, TOP), pos2(x + w, r.bottom() - 20.))
+}
+/// The drive as an object. A stick stands in for one that is away.
+fn put_drive(p: &Painter, d: Option<&usb_core::Device>, at: Pos2) {
+    match d {
+        Some(d) => art::device(p, d, at, 66.),
+        None => art::stick(p, at, 66.),
+    }
+}
 impl App {
     pub fn history_view(&mut self, ui: &mut Ui, r: Rect) {
         let (l, pal) = (self.lang, self.pal);
-        let side = ((r.width() - 1240.) * 0.5).max(24.);
-        let area = Rect::from_min_max(pos2(side, 0.), pos2(r.right() - side, r.bottom()));
+        let mut pane = page(r, 1180.);
+        // As tall as its content was in the last frame, up to the window.
+        let id = Id::new(("history-tall", self.connections));
+        if let Some(h) = ui.data(|d| d.get_temp::<f32>(id)) {
+            pane.max.y = pane.max.y.min(pane.top() + h.max(320.));
+        }
+        self.sheet(ui, pane);
+        let area = pane.shrink2(vec2(32., 2.));
         let needle = self.search.trim().to_lowercase();
         scroll(ui, "history", area, |ui, r| {
-            let p = ui.painter().clone();
-            let mut y = r.top() + 119.;
-            text(
-                &p,
-                pos2(r.left(), y),
-                l.t("History", "Historia"),
-                32.,
-                true,
-                pal.ink,
-            );
-            y += 38.;
+            let mut y = r.top() + 42.;
             let items = [
                 (false, l.t("Speed tests", "Testy prędkości")),
                 (true, l.t("Connections", "Połączenia")),
@@ -56,13 +65,18 @@ impl App {
             let mut tab = self.connections;
             words(ui, "history-tab", pos2(r.left(), y), &mut tab, &items, pal);
             self.connections = tab;
-            y += 40.;
+            y += 42.;
             y = if self.connections {
                 self.connection_list(ui, r, y, &needle)
             } else {
                 self.test_list(ui, r, y, &needle)
             };
-            y + 40. - r.top()
+            let h = y + 24. - r.top();
+            if ui.data(|d| d.get_temp::<f32>(id)) != Some(h) {
+                ui.data_mut(|d| d.insert_temp(id, h));
+                ui.ctx().request_repaint();
+            }
+            h - 4.
         });
     }
     fn empty(&self, p: &Painter, r: Rect, y: f32, [title, body]: [&str; 2]) -> f32 {
@@ -114,81 +128,62 @@ impl App {
                 .map(|m| m.mbs)
         };
         let top = rows.iter().filter_map(|t| of(t, false)).fold(1., f64::max);
-        let at = |k: f32| r.left() + r.width() * k;
-        let cols = [0., 0.25, 0.42, 0.54, 0.66, 0.84];
-        for (k, name) in cols.into_iter().zip([
-            l.t("Drive", "Nośnik"),
-            "Port",
-            l.t("Link", "Łącze"),
-            l.t("Test", "Test"),
-            l.t("Read, MB/s", "Odczyt, MB/s"),
-            l.t("Write, MB/s", "Zapis, MB/s"),
-        ]) {
-            text(&p, pos2(at(k), y), name, 12., true, pal.sub);
-        }
-        y += 14.;
+        // One row is one test: the object, where it was, and two cables as thick as
+        // the link and filled as far as the drive went.
+        let bars = r.left() + r.width() * 0.47;
         for (i, t) in rows.iter().enumerate() {
-            let area = rect(r.left(), y, r.width() - 6., 56.);
+            let area = rect(r.left() - 12., y, r.width() + 12., 78.);
             let res = hit(ui, ("test", i), area, &t.name);
             if res.hovered() {
-                p.rect_filled(area.expand2(vec2(10., 0.)), 10, pal.hover);
+                p.rect_filled(area, map::CORNER, pal.hover);
             }
-            p.hline(area.x_range(), y, Stroke::new(1.0_f32, pal.line));
             let c = area.center().y;
-            let w = r.width();
-            cropped(
+            let known = self
+                .snap
+                .volumes()
+                .into_iter()
+                .find(|v| v.1.key() == t.device);
+            put_drive(&p, known.map(|v| v.1), pos2(r.left() + 34., c - 1.));
+            let x = r.left() + 80.;
+            let room = bars - x - 24.;
+            cropped(&p, pos2(x, c - 18.), &t.name, 16., room, true, pal.ink);
+            let place = format!("{}, {}", self.place(&t.port), l.when(t.timestamp));
+            cropped(&p, pos2(x, c + 2.), &place, 13., room, false, pal.sub);
+            let w = text(
                 &p,
-                pos2(at(0.), c - 8.),
-                &t.name,
-                14.,
-                w * 0.23,
-                true,
-                pal.ink,
-            );
-            text(
-                &p,
-                pos2(at(0.), c + 11.),
-                &l.when(t.timestamp),
-                12.,
-                false,
-                pal.sub,
-            );
-            let place = self.place(&t.port);
-            cropped(
-                &p,
-                pos2(at(cols[1]), c),
-                &place,
-                13.5,
-                w * 0.15,
-                false,
-                pal.ink,
-            );
-            text(
-                &p,
-                pos2(at(cols[2]), c),
+                pos2(x, c + 20.),
                 t.speed.label(),
-                13.5,
+                13.,
                 true,
                 pal.speed_text(t.speed),
             );
-            let profile = l.profile(t.result.profile);
+            let kind = l.profile(t.result.profile).to_lowercase();
             cropped(
                 &p,
-                pos2(at(cols[3]), c),
-                profile,
-                13.5,
-                w * 0.11,
+                pos2(x + w + 9., c + 20.),
+                &kind,
+                13.,
+                room - w - 9.,
                 false,
                 pal.sub,
             );
-            for (k, write) in [(cols[4], false), (cols[5], true)] {
+            for (dy, write) in [(-15., false), (15., true)] {
                 let Some(v) = of(t, write) else { continue };
-                text(&p, pos2(at(k), c - 7.), &l.rate(v), 15., true, pal.ink);
-                let bar = rect(at(k), c + 8., w * 0.14, 5.);
-                p.rect_filled(bar, 2, pal.line);
-                let part = (bar.width() * (v / top) as f32).clamp(4., bar.width());
-                let fill = Rect::from_min_size(bar.min, vec2(part, 5.));
-                p.rect_filled(fill, 2, pal.speed(t.speed));
+                let c = c + dy;
+                let end = r.right() - 8.;
+                let name = if write {
+                    l.t("write", "zapis")
+                } else {
+                    l.t("read", "odczyt")
+                };
+                text(&p, pos2(end - 44., c), name, 12.5, false, pal.sub);
+                right(&p, pos2(end - 54., c), &l.rate(v), 16., true, pal.ink);
+                let thick = gauge(t.speed) + 4.;
+                let bar = Rect::from_min_max(
+                    pos2(bars, c - thick * 0.5),
+                    pos2(end - 122., c + thick * 0.5),
+                );
+                vial(&p, bar, (v / top) as f32, pal.speed(t.speed), pal);
             }
             if res.clicked() && self.bench.active.is_none() {
                 let volume = self
@@ -204,7 +199,7 @@ impl App {
                 self.bench.cables = false;
                 self.page = Page::Bench;
             }
-            y += 56.;
+            y += 82.;
         }
         y
     }
@@ -311,8 +306,11 @@ impl App {
             let c = lane.top() + 15. + i as f32 * 30.;
             cropped(&p, pos2(r.left(), c), name, 13.5, 210., true, pal.ink);
             for (a, b, speed) in spans(&log, key, from, now) {
-                let bar = Rect::from_min_max(pos2(x(a), c - 4.), pos2(x(b).max(x(a) + 2.), c + 4.));
-                p.rect_filled(bar, 2, pal.speed(speed));
+                let bar = Rect::from_min_max(
+                    pos2(x(a), c - gauge(speed) * 0.5 - 2.),
+                    pos2(x(b).max(x(a) + 6.), c + gauge(speed) * 0.5 + 2.),
+                );
+                vial(&p, bar, 1., pal.speed(speed), pal);
             }
         }
         y = lane.bottom() + 34.;
@@ -323,8 +321,8 @@ impl App {
                 y += 36.;
                 continue;
             }
-            if i > 0 {
-                p.hline(row.x_range(), y, Stroke::new(1.0_f32, pal.line));
+            if i % 2 == 0 {
+                p.rect_filled(row.expand2(vec2(12., 0.)), 8, pal.hover.gamma_multiply(0.6));
             }
             let c = row.center().y;
             let (word, ink) = match e.change {

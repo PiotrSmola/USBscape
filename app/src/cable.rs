@@ -1,5 +1,5 @@
 //! Compare cables: the same device in the same port, one cable after another.
-use crate::{theme::*, widgets::*, *};
+use crate::{theme::*, widgets::*, window::TOP, *};
 use egui::*;
 use usb_core::Speed;
 
@@ -170,7 +170,7 @@ impl App {
         let tall = r.height();
         scroll(ui, "cables", r, |ui, r| {
             let p = ui.painter().clone();
-            let mut y = self.bench_error(&p, r, r.top() + 100.);
+            let mut y = self.bench_error(&p, r, r.top() + TOP + 8.);
             if let Some((t, _)) = &self.bench.active {
                 return self.bench_running(&p, r, y, tall, t.record.clone()) - r.top();
             }
@@ -196,7 +196,7 @@ impl App {
                             "Ten sam nośnik w tym samym porcie był szybszy na innym kablu.",
                         )
                         .into(),
-                    color: pal.warn,
+                    alone: false,
                 }
             } else if same_link(&refs) {
                 bench::Verdict {
@@ -208,7 +208,7 @@ impl App {
                             "Jeśli nośnik nadal jest wolny, przyjrzyj się portowi albo samemu nośnikowi.",
                         )
                         .into(),
-                    color: pal.good,
+                    alone: false,
                 }
             } else if all.len() > 1 {
                 bench::Verdict {
@@ -222,7 +222,7 @@ impl App {
                             "Zmierz oba kable w jednym porcie. Inaczej różnicę może robić sam port.",
                         )
                         .into(),
-                    color: pal.ink,
+                    alone: false,
                 }
             } else {
                 bench::Verdict {
@@ -234,15 +234,40 @@ impl App {
                             "Wiele kabli USB-C przenosi dane tylko w USB 2, a wygląda dokładnie tak jak szybkie. Zmierz jeden, zamień i zmierz drugi.",
                         )
                         .into(),
-                    color: pal.ink,
+                    alone: false,
                 }
             };
             y = bench::headline(&p, r, y, &v, pal) + 36.;
             let top = all.iter().filter_map(|c| c.read).fold(1., f64::max);
             let mut remove = None;
+            let mut y_end = y;
             for c in &all {
+                let y = y_end;
                 let speed = pal.speed(c.speed);
-                p.hline(r.x_range(), y, Stroke::new(1.0_f32, pal.line));
+                // The cable itself, as thick as what it lets through.
+                let best = gauge(c.speed.max(c.max_speed)) + 5.;
+                let ends = [r.left() + 34., r.center().x, r.right() - 34.];
+                let line = ends.map(|x| pos2(x, y + 6.));
+                let ink = if judge(c, &refs) == Finding::Full {
+                    speed
+                } else {
+                    ORANGE
+                };
+                tube(&p, &line, best, gauge(c.speed), ink, pal);
+                // A plug on both ends.
+                for (x, out) in [(ends[0], -1.), (ends[2], 1.)] {
+                    let at = pos2(x + out * 27., y + 6.);
+                    let tip = Rect::from_center_size(at, vec2(14., 9.));
+                    let steel = Color32::from_rgb(158, 166, 174);
+                    let edge = Stroke::new(1.0_f32, Color32::from_black_alpha(110));
+                    p.rect(tip, 2, steel, edge, StrokeKind::Inside);
+                    let at = pos2(x + out * 9., y + 6.);
+                    let grip = Rect::from_center_size(at, vec2(26., best.max(14.) + 4.));
+                    p.rect_filled(grip, 5, Color32::from_rgb(38, 43, 50));
+                    let shine = Rect::from_min_size(grip.min + vec2(4., 2.), vec2(18., 1.5));
+                    p.rect_filled(shine, 1, Color32::from_white_alpha(70));
+                }
+                let y = y + best * 0.5 + 8.;
                 text(&p, pos2(r.left(), y + 27.), &c.label, 17., true, pal.ink);
                 let (say, ink) = match judge(c, &refs) {
                     Finding::Slow => (
@@ -259,7 +284,7 @@ impl App {
                         pal.sub,
                     ),
                 };
-                let note = format!("{} · {}", self.place(&c.port), l.when(c.timestamp));
+                let note = format!("{}, {}", self.place(&c.port), l.when(c.timestamp));
                 text(&p, pos2(r.left(), y + 49.), &note, 12., false, pal.sub);
                 let x = r.left() + r.width() * 0.36;
                 text(
@@ -291,10 +316,8 @@ impl App {
                         true,
                         pal.ink,
                     );
-                    let bar = rect(x + 52., y - 3., w - 108., 6.);
-                    p.rect_filled(bar, 3, pal.line);
-                    let part = vec2((bar.width() * (v / top) as f32).max(6.), 6.);
-                    p.rect_filled(Rect::from_min_size(bar.min, part), 3, speed);
+                    let bar = rect(x + 52., y - 4., w - 108., 8.);
+                    vial(&p, bar, (v / top) as f32, speed, pal);
                 }
                 let area = rect(r.right() - 36., y + 20., 36., 36.);
                 let id = c.timestamp;
@@ -311,7 +334,7 @@ impl App {
                 if trash.inner.clicked() {
                     remove = Some(id)
                 }
-                y += 76.;
+                y_end += 110.;
             }
             if let Some(id) = remove {
                 self.cables.retain(|c| c.timestamp != id);
@@ -321,7 +344,7 @@ impl App {
                     self.trouble(e)
                 }
             }
-            y - r.top()
+            y_end - r.top()
         });
     }
 }

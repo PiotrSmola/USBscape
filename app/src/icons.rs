@@ -312,36 +312,6 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, weight: f32, c: Co
         }
     }
 }
-/// A USB socket seen from the front.
-pub fn socket(p: &Painter, r: Rect, c: Color32, fill: Color32, type_c: bool, busy: bool) {
-    let radius = if type_c {
-        r.height() * 0.5
-    } else {
-        r.height() * 0.17
-    };
-    let width = r.height() * 0.105;
-    p.rect(r, radius, fill, Stroke::new(width, c), StrokeKind::Inside);
-    if busy {
-        let tongue = if type_c {
-            Rect::from_center_size(r.center(), r.size() * vec2(0.46, 0.16))
-        } else {
-            Rect::from_min_size(
-                r.min + r.size() * vec2(0.15, 0.24),
-                r.size() * vec2(0.7, 0.28),
-            )
-        };
-        p.rect_filled(tongue, tongue.height() * 0.3, c);
-    }
-}
-/// The same socket with nothing in it.
-pub fn empty_socket(p: &Painter, r: Rect, c: Color32, fill: Color32) {
-    p.rect_filled(r, r.height() * 0.17, fill);
-    let k = r.height();
-    let [a, b] = [r.left_top(), r.right_bottom()];
-    let edge = [a, r.right_top(), b, r.left_bottom(), a];
-    let stroke = Stroke::new(k * 0.08, c);
-    p.extend(Shape::dashed_line(&edge, stroke, k * 0.2, k * 0.17));
-}
 
 pub fn of(d: &usb_core::Device) -> Icon {
     // USB Attached SCSI or a size that sticks rarely have.

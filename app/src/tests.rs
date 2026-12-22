@@ -200,7 +200,8 @@ fn search_keeps_the_focus_while_the_page_changes() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
     rig.click("Speed test");
     rig.settle();
-    rig.click_at(pos2(260., 42.));
+    // Inside the field on every system. Windows has window buttons beside it.
+    rig.click_at(pos2(1230., 32.));
     for c in ["s", "s", "d"] {
         rig.frame(vec![Event::Text(c.into())]);
         rig.frame(vec![]);
@@ -434,6 +435,7 @@ fn render_every_view() {
             .renderer
             .write()
             .update_texture(&state.device, &state.queue, id, &full);
+        art::forget(&rig.ctx);
         rig.state = Some(state.clone());
         rig.app.engine = Some(Engine::new(&state));
         rig.app.settings.quality = Quality::Glass;
@@ -480,7 +482,7 @@ fn render_every_view() {
         image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).unwrap();
         if name == "bench" {
             let t = rig.app.history[0].clone();
-            let v = bench::verdict(&t, None, Lang(true), Palette::new(false));
+            let v = bench::verdict(&t, None, Lang(true));
             let png = picture(&state, &t, &v, "PC, port 5", Lang(true)).unwrap();
             std::fs::write(dir.join("card.png"), png).unwrap();
         }
