@@ -178,6 +178,8 @@ pub fn gauge(s: Speed) -> f32 {
         Speed::Super => 10.,
         Speed::Plus => 14.,
         Speed::Dual => 19.,
+        Speed::Quad => 21.,
+        Speed::Octo => 23.,
     }
 }
 fn shell(pal: Palette) -> (Color32, Color32, Color32) {
@@ -253,7 +255,7 @@ pub fn vial(p: &Painter, r: Rect, part: f32, c: Color32, pal: Palette) {
 /// up to what the device can do.
 pub fn speed_cable(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette) {
     let w = r.width() / 5.;
-    for (i, (label, step)) in STEPS.into_iter().enumerate() {
+    for (i, (label, step)) in steps(speed.max(max)).into_iter().enumerate() {
         let here = step == speed || speed == Speed::Low && i == 0;
         let on = here || step < speed;
         let c = pos2(r.left() + w * (i as f32 + 0.5), r.top() + 12.);
@@ -281,6 +283,20 @@ pub fn speed_cable(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette)
         );
     }
 }
+/// The five steps around a speed. Only Thunderbolt and USB4 go past 20 Gb/s.
+fn steps(speed: Speed) -> [(&'static str, Speed); 5] {
+    if speed > Speed::Dual {
+        [
+            ("5G", Speed::Super),
+            ("10G", Speed::Plus),
+            ("20G", Speed::Dual),
+            ("40G", Speed::Quad),
+            ("80G", Speed::Octo),
+        ]
+    } else {
+        STEPS
+    }
+}
 const STEPS: [(&str, Speed); 5] = [
     ("12M", Speed::Full),
     ("480M", Speed::High),
@@ -288,10 +304,10 @@ const STEPS: [(&str, Speed); 5] = [
     ("10G", Speed::Plus),
     ("20G", Speed::Dual),
 ];
-/// Five steps from 12 Mb/s to 20 Gb/s with the current one outlined.
+/// Five steps with the current one outlined.
 pub fn speed_bar(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette) {
     let w = (r.width() + 3.) / 5.;
-    for (i, (label, step)) in STEPS.into_iter().enumerate() {
+    for (i, (label, step)) in steps(speed.max(max)).into_iter().enumerate() {
         let bar = rect(r.left() + w * i as f32, r.top(), w - 3., 8.);
         let here = step == speed || speed == Speed::Low && i == 0;
         let on = here || step < speed;

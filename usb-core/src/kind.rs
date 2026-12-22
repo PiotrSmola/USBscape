@@ -21,7 +21,7 @@ pub enum Kind {
 }
 impl Device {
     pub fn kind(&self) -> Kind {
-        if self.hub.is_some() || self.class == 9 {
+        if self.hub.is_some() || self.class == 9 || self.thunderbolt() {
             return Kind::Hub;
         }
         if self.disk() {

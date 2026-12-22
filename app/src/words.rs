@@ -257,6 +257,30 @@ impl App {
             };
         }
         let speed = d.speed.label();
+        if d.thunderbolt() {
+            let title = l.t(
+                "Connected over Thunderbolt.",
+                "Połączone przez Thunderbolt.",
+            );
+            let slow = d.speed < Speed::Quad;
+            return Tip {
+                title: title.into(),
+                body: match (slow, l.0) {
+                    (true, true) => format!(
+                        "Łącze ma {speed}. Thunderbolt 3 i nowsze potrafią 40 Gb/s. Jeśli to urządzenie też, sprawdź kabel."
+                    ),
+                    (true, false) => format!(
+                        "The link runs at {speed}. Thunderbolt 3 and later can do 40 Gb/s. If this device can too, check the cable."
+                    ),
+                    (false, true) => {
+                        format!("Łącze ma {speed}. Dzielą je wszystkie urządzenia za tym złączem.")
+                    }
+                    (false, false) => format!(
+                        "The link runs at {speed}, shared by everything behind this socket."
+                    ),
+                },
+            };
+        }
         Tip {
             title: l
                 .t("Runs at full speed.", "Działa z pełną prędkością.")
@@ -386,6 +410,9 @@ impl App {
     }
     pub fn root_name(&self, h: &Hub, index: usize) -> (String, String) {
         let l = self.lang;
+        if h.thunderbolt {
+            return ("Thunderbolt".into(), h.name.clone());
+        }
         let (maker, version) = controller(&h.name);
         let title = if maker.is_empty() {
             format!("{} {}", l.t("Controller", "Kontroler"), index + 1)

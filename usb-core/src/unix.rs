@@ -194,6 +194,7 @@ pub fn capture() -> Capture {
     }
     out.native = os::pair_buses(roots.into_values().collect());
     out.native.sort_by(|a, b| a.path.cmp(&b.path));
+    out.native.extend(thunderbolt::build(os::routers()));
     out
 }
 /// Programs that keep a file or folder on the mounted volume open.

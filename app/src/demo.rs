@@ -128,6 +128,42 @@ pub fn capture(pl: bool) -> Capture {
         ..Default::default()
     }
 }
+/// A computer with one Thunderbolt dock, for tests of the picture.
+#[cfg(test)]
+pub fn thunderbolt(pl: bool) -> Capture {
+    let mut c = capture(pl);
+    let path = "thunderbolt/0-0";
+    let port = |number: u16| Port {
+        key: format!("{path}#{number}"),
+        hub_path: path.into(),
+        number,
+        type_c: true,
+        usb3: true,
+        ..Default::default()
+    };
+    let mut hub = Hub {
+        name: "USB4".into(),
+        path: path.into(),
+        ports: vec![port(1), port(2)],
+        thunderbolt: true,
+        ..Default::default()
+    };
+    let name = Lang(pl).t("Thunderbolt dock", "Stacja Thunderbolt");
+    hub.ports[0].device = Some(Device {
+        id: Identity {
+            name: name.into(),
+            instance: "0-1".into(),
+            class: "Thunderbolt".into(),
+            ..Default::default()
+        },
+        speed: Speed::Quad,
+        max_speed: Speed::Quad,
+        status: 1,
+        ..Default::default()
+    });
+    c.native.push(hub);
+    c
+}
 fn metrics(read: f64, write: f64, small: f64) -> Vec<Metric> {
     [
         (false, MIB as u32, 8, read),

@@ -71,6 +71,10 @@ impl Snapshot {
     pub fn advice(&self, power: impl Fn(&str) -> Option<u16>) -> Vec<Advice> {
         let mut all = Vec::new();
         for (i, h) in self.roots.iter().enumerate() {
+            // The same sockets are listed under a USB controller as well.
+            if h.thunderbolt {
+                continue;
+            }
             seats(h, i, 0, &mut all);
         }
         let mut used = HashSet::new();

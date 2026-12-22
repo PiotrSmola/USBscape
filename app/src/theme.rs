@@ -93,6 +93,8 @@ impl Palette {
             Speed::Super => TEAL,
             Speed::Plus => rgb(0x16A34A),
             Speed::Dual => rgb(0x7C3AED),
+            Speed::Quad => rgb(0xC026D3),
+            Speed::Octo => rgb(0xDB2777),
         };
         if self.dark {
             c.lerp_to_gamma(Color32::WHITE, 0.22)

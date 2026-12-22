@@ -5,6 +5,15 @@ use std::os::unix::fs::MetadataExt;
 pub(super) fn bus(b: &nusb::BusInfo) -> (String, u8, bool) {
     (format!("IOKit/{:08x}", b.location_id()), 0, false)
 }
+pub(super) fn routers() -> Vec<thunderbolt::Router> {
+    let out = Command::new("/usr/sbin/system_profiler")
+        .args(["SPThunderboltDataType", "-json"])
+        .output();
+    let report = out
+        .ok()
+        .and_then(|o| serde_json::from_slice(&o.stdout).ok());
+    report.map_or_else(Vec::new, |r| thunderbolt::profiler(&r))
+}
 pub(super) fn owner(d: &DeviceInfo) -> String {
     d.location_id().to_string()
 }
