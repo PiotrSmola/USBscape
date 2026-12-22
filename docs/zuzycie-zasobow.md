@@ -1,0 +1,62 @@
+# Zużycie zasobów
+
+Pomiar z 22 grudnia 2026, Windows na GitHub Actions, wersja release. „Przed” to `main` sprzed przebudowy okna, „po” to gałąź z nowym wyglądem. Obie zmierzył ten sam skrypt, `packaging/measure.ps1`.
+
+**Najważniejsze zastrzeżenie:** ta maszyna nie ma karty graficznej, więc każdą klatkę liczy procesor. Na zwykłym komputerze robi to karta. Liczby dla szkła w ruchu są więc górną granicą, a nie tym, co zobaczysz u siebie. Pamięć i spoczynek w zasobniku są miarodajne.
+
+## Wnioski
+
+- **W zasobniku program nic nie kosztuje.** Procesor 0%, ok. 12 MB pamięci po starcie, a 33 s po zamknięciu okna Windows trzyma w pamięci ok. 2 MB.
+- **Pamięć nie ucieka.** Po 15 otwarciach panelu zostaje 11 MB pamięci prywatnej, tyle samo co po pierwszym.
+- **Nowy wygląd kosztuje kilka–kilkanaście MB** przy otwartym oknie i 1,6 MB w pliku exe. To głównie obrazki urządzeń.
+- **Nieruchome okno nie rysuje.** Zużycie 1–1,3% rdzenia przy szkle to podglądanie pulpitu pod oknem, bez szkła jest 0%.
+- **Ruch jest najdroższy.** Film pod szkłem lub ruch myszy zajmuje tu 1,6–1,8 rdzenia, przed zmianą podobnie. Podgląd pulpitu ma już limit ok. 33 klatek na sekundę.
+
+## Procesor, w procentach jednego rdzenia
+
+| Sytuacja | Szkło, przed | Szkło, po | Bez szkła, przed | Bez szkła, po |
+| --- | ---: | ---: | ---: | ---: |
+| W zasobniku | 0 | 0 | 0 | 0 |
+| Panel, nic się nie dzieje | 0,3 | 0,8 | 0 | 0 |
+| Panel, film pod spodem | 168 | 167 | 0 | 0 |
+| Mapa, nic się nie dzieje | 1,3 | 1,3 | 0 | 0 |
+| Mapa, film pod spodem | 140 | 166 | 0 | 0 |
+| Mapa, ruch myszy | 165 | 175 | 169 | 176 |
+| Test prędkości, nic się nie dzieje | 1,2 | 1,1 | 0 | 0 |
+
+## Pamięć w użyciu (working set), MB
+
+| Sytuacja | Szkło, przed | Szkło, po | Bez szkła, przed | Bez szkła, po |
+| --- | ---: | ---: | ---: | ---: |
+| W zasobniku po starcie | 11,8 | 11,8 | 11,7 | 11,8 |
+| Panel | 83 | 85 | 64 | 67 |
+| Mapa | 93 | 106 | 66 | 73 |
+| Mapa, film pod spodem | 117 | 126 | 66 | 72 |
+| Test prędkości | 106 | 111 | 68 | 72 |
+| 33 s po zamknięciu | 1,5 | 1,5 | 1,8 | 2,2 |
+
+## Otwieranie i rozmiar
+
+| | Przed | Po |
+| --- | ---: | ---: |
+| Panel, szkło / bez szkła | 3,3 s / 1,2 s | 3,5 s / 1,9 s |
+| Okno, szkło / bez szkła | 3,6 s / 2,0 s | 4,2 s / 2,1 s |
+| Plik exe | 13,2 MB | 14,9 MB |
+
+Czasy obejmują szukanie okna przez skrypt i rysowanie na procesorze. Nadają się do porównania „przed” i „po”, nie do oceny szybkości na zwykłym komputerze.
+
+## Czego ten pomiar nie mówi
+
+Każda wersja była mierzona raz, więc różnice rzędu kilku procent mogą być przypadkiem. Nie ma tu zużycia karty graficznej ani baterii. Obsługa Thunderbolt doszła po tym pomiarze.
+
+Jeśli laptop zwalnia, w ustawieniach wybierz **Szkło: Matowe** albo **Wyłączone**.
+
+## Jak powtórzyć
+
+Na dowolnym Windowsie, nie ruszając myszy przez ok. 10 minut:
+
+```powershell
+./packaging/measure.ps1 -Exe dist/USBscape.exe -Out wynik
+```
+
+Na GitHubie: uruchom ręcznie workflow „USBscape Windows”. Liczby są w dzienniku i w `measure.csv` w artefakcie `UI-screenshots`.
