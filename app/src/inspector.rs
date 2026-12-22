@@ -242,6 +242,15 @@ impl App {
                 l.t("No access.", "Brak dostępu.").to_owned(),
                 format!("{s} ({e})"),
             )
+        } else if port.hub_path.starts_with("thunderbolt/") {
+            (
+                l.t("Thunderbolt port.", "Port Thunderbolt.").into(),
+                l.t(
+                    "For docks, monitors and the fastest drives. Takes USB devices as well.",
+                    "Dla stacji dokujących, monitorów i najszybszych dysków. Przyjmie też zwykłe USB.",
+                )
+                .into(),
+            )
         } else if port.usb3 {
             (
                 l.t("Fast port.", "Szybki port.").into(),

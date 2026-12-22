@@ -12,6 +12,9 @@ fn read(p: &Path, key: &str) -> String {
         .trim()
         .into()
 }
+pub(super) fn routers() -> Vec<thunderbolt::Router> {
+    thunderbolt::sysfs(Path::new("/sys/bus/thunderbolt/devices"))
+}
 fn ports(p: &Path) -> u8 {
     read(p, "maxchild").parse().unwrap_or(0)
 }

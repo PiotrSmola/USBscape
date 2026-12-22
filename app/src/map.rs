@@ -789,14 +789,26 @@ impl App {
         let y = r.bottom() - 43.;
         let mut x = r.left() + 28.;
         let slower = l.t("slower than it can", "wolniej, niż potrafi");
+        let fast = |s| {
+            self.snap
+                .ports()
+                .iter()
+                .any(|p| p.device.as_ref().is_some_and(|d| d.speed == s))
+        };
         for (name, speed, slow) in [
             ("12 Mb/s", Speed::Full, false),
             ("480 Mb/s", Speed::High, false),
             ("5 Gb/s", Speed::Super, false),
             ("10 Gb/s", Speed::Plus, false),
             ("20 Gb/s", Speed::Dual, false),
+            ("40 Gb/s", Speed::Quad, false),
+            ("80 Gb/s", Speed::Octo, false),
             (slower, Speed::High, true),
         ] {
+            // Rare ones only where they are in use.
+            if speed > Speed::Dual && !fast(speed) {
+                continue;
+            }
             let w = galley(p, name, 12., false, pal.sub, 200.).size().x;
             if x + 32. + w > end {
                 break;

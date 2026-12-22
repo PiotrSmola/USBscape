@@ -197,20 +197,52 @@ fn friendly(dev: u32) -> String {
     .find(|s| !s.is_empty())
     .unwrap_or_default()
 }
-fn devnodes() -> HashMap<String, u32> {
-    let mut by_key = HashMap::new();
-    let filter = wide("USB");
+/// The USB4 connection manager of Windows 11 keeps the link of a router in these
+/// properties. They are not documented, so other values than the known ones are
+/// ignored (see `thunderbolt::nodes`).
+const USB4_LINK: GUID = GUID::from_u128(0x5df7e321_1c1b_4ce2_b4fa_55f4a5bc2cb6);
+fn property_number(dev: u32, key: DEVPROPKEY) -> Option<u32> {
+    let mut b = [0u8; 8];
+    let (mut n, mut kind) = (b.len() as u32, 0);
+    let done = unsafe { CM_Get_DevNode_PropertyW(dev, &key, &mut kind, b.as_mut_ptr(), &mut n, 0) }
+        == CR_SUCCESS;
+    (done && matches!(n, 1 | 2 | 4)).then(|| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+fn routers() -> Vec<thunderbolt::Router> {
+    let link = |dev, pid| {
+        let fmtid = USB4_LINK;
+        property_number(dev, DEVPROPKEY { fmtid, pid })
+    };
+    let nodes = present("USB4").into_iter().map(|dev| {
+        let mut parent = 0;
+        let has = unsafe { CM_Get_Parent(&mut parent, dev, 0) } == CR_SUCCESS;
+        // The bus reports a bare name, the friendly one has maker and model.
+        let name = property(dev, DEVPKEY_Device_FriendlyName);
+        thunderbolt::Node {
+            instance: instance(dev),
+            parent: if has { instance(parent) } else { String::new() },
+            name: if name.is_empty() { friendly(dev) } else { name },
+            speed: link(dev, 20),
+            width: link(dev, 21),
+        }
+    });
+    thunderbolt::nodes(nodes.collect())
+}
+/// Devices of one enumerator that are plugged in now.
+fn present(enumerator: &str) -> Vec<u32> {
+    let mut found = Vec::new();
+    let filter = wide(enumerator);
     let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
     unsafe {
         let mut n = 0;
         if CM_Get_Device_ID_List_SizeW(&mut n, filter.as_ptr(), flags) != CR_SUCCESS {
-            return by_key;
+            return found;
         }
         let mut ids = vec![0u16; n as usize + 1024];
         if CM_Get_Device_ID_ListW(filter.as_ptr(), ids.as_mut_ptr(), ids.len() as _, flags)
             != CR_SUCCESS
         {
-            return by_key;
+            return found;
         }
         for id in ids.split(|c| *c == 0).take_while(|s| !s.is_empty()) {
             // Slice points inside the multistring, use an owned terminator as well.
@@ -218,14 +250,18 @@ fn devnodes() -> HashMap<String, u32> {
             terminated.push(0);
             let mut dev = 0;
             if CM_Locate_DevNodeW(&mut dev, terminated.as_ptr(), 0) == CR_SUCCESS {
-                let key = property(dev, DEVPKEY_Device_Driver);
-                if !key.is_empty() {
-                    by_key.insert(key.to_ascii_uppercase(), dev);
-                }
+                found.push(dev)
             }
         }
     }
-    by_key
+    found
+}
+fn devnodes() -> HashMap<String, u32> {
+    let keyed = present("USB").into_iter().map(|dev| {
+        let key = property(dev, DEVPKEY_Device_Driver);
+        (key.to_ascii_uppercase(), dev)
+    });
+    keyed.filter(|(key, _)| !key.is_empty()).collect()
 }
 fn number(path: &str) -> Option<u32> {
     let b = Handle::open(path, 0)
@@ -504,6 +540,7 @@ pub fn capture() -> Capture {
             .err();
         output.roots.push(root);
     }
+    output.native = thunderbolt::build(routers());
     output
 }
 pub fn details(port: &Port) -> Result<Details, u32> {

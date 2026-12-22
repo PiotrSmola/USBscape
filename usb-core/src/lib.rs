@@ -5,6 +5,7 @@ mod advice;
 #[cfg(windows)]
 mod ffi;
 mod kind;
+mod thunderbolt;
 #[cfg(unix)]
 mod unix;
 pub use advice::Advice;
@@ -24,6 +25,8 @@ pub enum Speed {
     Super,
     Plus,
     Dual,
+    Quad,
+    Octo,
 }
 impl Speed {
     pub fn label(self) -> &'static str {
@@ -35,6 +38,8 @@ impl Speed {
             Self::Super => "5 Gb/s",
             Self::Plus => "10 Gb/s",
             Self::Dual => "20 Gb/s",
+            Self::Quad => "40 Gb/s",
+            Self::Octo => "80 Gb/s",
         }
     }
     pub fn reference_mbs(self) -> f64 {
@@ -46,6 +51,8 @@ impl Speed {
             Self::Super => 450.,
             Self::Plus => 1050.,
             Self::Dual => 2050.,
+            Self::Quad => 3800.,
+            Self::Octo => 7600.,
         }
     }
 }
@@ -117,6 +124,10 @@ impl Device {
     pub fn failed(&self) -> bool {
         self.id.problem != 0 || self.status > 1
     }
+    /// A Thunderbolt or USB4 router, for example a dock.
+    pub fn thunderbolt(&self) -> bool {
+        self.id.class == thunderbolt::CLASS
+    }
     pub fn disk(&self) -> bool {
         !self.id.disks.is_empty() || !self.id.volumes.is_empty() || self.class == 8
     }
@@ -151,6 +162,9 @@ pub struct Hub {
     pub bus_powered: bool,
     pub usb3: bool,
     pub error: Option<u32>,
+    /// Sockets seen as Thunderbolt or USB4, which carry more than USB.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thunderbolt: bool,
 }
 impl Hub {
     pub fn budget(&self) -> u32 {

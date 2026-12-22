@@ -18,8 +18,6 @@ windows-sys = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInst
 nusb = "0.2"
 futures-lite = "2"
 fs2 = "0.4"
-
-[target.'cfg(target_os = "linux")'.dependencies]
 serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

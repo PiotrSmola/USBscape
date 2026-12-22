@@ -361,8 +361,15 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 16] = [
+    let views: [(&str, Vec2, Prepare); 17] = [
         ("map", vec2(1440., 900.), |_| {}),
+        ("map-thunderbolt", vec2(1440., 1000.), |r| {
+            let c = demo::thunderbolt(true);
+            let snap = Arc::new(c.decode(2));
+            r.app.receive(Msg::Scan(Arc::new(c), snap));
+            r.app.select("thunderbolt/0-0#1");
+            r.frames(6, vec![]);
+        }),
         ("map-assistant", vec2(1440., 900.), |r| r.app.select.clear()),
         ("welcome", vec2(1200., 800.), |r| {
             r.app.settings.welcomed = false
