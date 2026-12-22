@@ -8,7 +8,7 @@ Pomiar z 22 grudnia 2026, Windows na GitHub Actions, wersja release. „Przed”
 
 - **W zasobniku program nic nie kosztuje.** Procesor 0%, ok. 12 MB pamięci po starcie, a 33 s po zamknięciu okna Windows trzyma w pamięci ok. 2 MB.
 - **Pamięć nie ucieka.** Po 15 otwarciach panelu zostaje 11 MB pamięci prywatnej, tyle samo co po pierwszym.
-- **Nowy wygląd kosztuje kilka–kilkanaście MB** przy otwartym oknie i 1,6 MB w pliku exe. To głównie obrazki urządzeń.
+- **Nowy wygląd kosztuje kilka–kilkanaście MB** przy otwartym oknie i 1,6 MB w pliku exe. W pliku to dokładnie obrazki urządzeń, w pamięci zapewne też głównie one.
 - **Nieruchome okno nie rysuje.** Zużycie 1–1,3% rdzenia przy szkle to podglądanie pulpitu pod oknem, bez szkła jest 0%.
 - **Ruch jest najdroższy.** Film pod szkłem lub ruch myszy zajmuje tu 1,6–1,8 rdzenia, przed zmianą podobnie. Podgląd pulpitu ma już limit ok. 33 klatek na sekundę.
 
@@ -49,7 +49,7 @@ Czasy obejmują szukanie okna przez skrypt i rysowanie na procesorze. Nadają si
 
 Każda wersja była mierzona raz, więc różnice rzędu kilku procent mogą być przypadkiem. Nie ma tu zużycia karty graficznej ani baterii. Obsługa Thunderbolt doszła po tym pomiarze.
 
-Jeśli laptop zwalnia, w ustawieniach wybierz **Szkło: Matowe** albo **Wyłączone**.
+Jeśli laptop zwalnia, w ustawieniach wybierz **Szkło: Wyłączone**.
 
 ## Jak powtórzyć
 
