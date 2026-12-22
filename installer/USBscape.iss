@@ -1,17 +1,22 @@
+#ifndef Version
+  #define Version "0.1.0"
+#endif
+
 [Setup]
 AppId=USBscape
 AppName=USBscape
-AppVersion=0.1.0
+AppVersion={#Version}
 AppPublisher=Piotr Smoła
 DefaultDirName={localappdata}\Programs\USBscape
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 OutputDir=..\setup
-OutputBaseFilename=USBscape-Setup-0.1.0-x64
+OutputBaseFilename=USBscape-Setup-{#Version}-x64
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\USBscape.exe
+SetupIconFile=..\app\assets\usbscape.ico
 WizardStyle=modern
 CloseApplications=yes
 
@@ -24,7 +29,7 @@ Source: "..\dist\USBscape.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\docs\usbscape-map-pl.png"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\dist\docs\*.png"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\USBscape"; Filename: "{app}\USBscape.exe"

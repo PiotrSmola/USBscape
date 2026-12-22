@@ -1,0 +1,53 @@
+# Push a tag such as v0.2.0 to get a draft release with every package.
+name: USBscape release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The tag must match the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME"
+  windows:
+    needs: version
+    uses: ./.github/workflows/windows.yml
+  ports:
+    needs: version
+    uses: ./.github/workflows/ports.yml
+  publish:
+    needs: [windows, ports]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - name: Collect packages and describe the latest version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          mkdir out
+          cp in/USBscape-Setup-Windows-x64/USBscape-Setup-*.exe out/
+          (cd in/USBscape-Windows-x64 && zip -qr "../../out/USBscape-$version-portable-x64.zip" .)
+          cp in/USBscape-Linux-x64/*.tar.gz in/USBscape-macOS-universal/*.zip out/
+          cd out
+          sha256sum * > SHA256SUMS
+          setup=USBscape-Setup-$version-x64.exe
+          jq -n --arg version "$version" --arg sha256 "$(sha256sum "$setup" | cut -d' ' -f1)" \
+            --arg url "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/$setup" \
+            '{version: $version, url: $url, sha256: $sha256}' > latest.json
+      - name: Create a draft release
+        run: gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "USBscape ${GITHUB_REF_NAME#v}" --generate-notes

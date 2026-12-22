@@ -420,7 +420,7 @@ fn render_every_view() {
             });
         }),
     ];
-    for (name, size, prepare) in views.into_iter().filter(|v| v.0.starts_with(&only)) {
+    for (name, size, prepare) in views.into_iter().filter(|v| only.is_empty() || v.0 == only) {
         let state = separate(&base);
         let mut rig = Rig::new(true, size);
         // The atlas was already handed out during the first frames.

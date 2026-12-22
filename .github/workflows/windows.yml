@@ -5,6 +5,7 @@ on:
     paths: ["**/*.rs", "**/*.toml", "**/*.lock", "app/**", "installer/**", ".github/workflows/windows.yml"]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -67,7 +68,8 @@ jobs:
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc installer/USBscape.iss
+          $version = [regex]::Match((Get-Content -Raw Cargo.toml), 'version = "([^"]+)"').Groups[1].Value
+          & $iscc "/DVersion=$version" installer/USBscape.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
           Get-ChildItem setup/*.exe | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
