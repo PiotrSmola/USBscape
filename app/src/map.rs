@@ -1,33 +1,57 @@
-//! The map: controllers, sockets and devices drawn like a wiring diagram.
-use crate::{glass::*, icons::*, theme::*, widgets::*, *};
+//! The map: controllers and hubs are slabs of glass with sockets in them, the
+//! cables between them are tubes. A tube is as wide as the device can go and
+//! filled as far as the link does, so a slow connection is visible at a glance.
+use crate::{art::*, glass::*, icons::*, theme::*, widgets::*, window::TOP, *};
 use egui::{epaint::CubicBezierShape, *};
-use usb_core::{Hub, Port, Speed};
+use usb_core::{Device, Hub, Port, Speed};
 
-const PITCH: f32 = 64.;
-const CARD: f32 = 220.;
-const CARD_SIZE: Vec2 = vec2(230., 48.);
-const NEXT: f32 = 496.;
+/// Height of a socket row, and of a slab above and below its rows.
+const PITCH: f32 = 44.;
+const HEAD: f32 = 62.;
+const FOOT: f32 = 10.;
+const SLAB: f32 = 216.;
+/// From one column of slabs to the next.
+const NEXT: f32 = 356.;
+/// A device at the end of its cable, and a bubble with advice.
+const ITEM: Vec2 = vec2(252., 56.);
+const NOTE: Vec2 = vec2(268., 56.);
+const GAP: f32 = 16.;
 
 struct Row<'a> {
     /// More than one entry stands for a run of free sockets.
     ports: Vec<&'a Port>,
+    /// Middle of the socket's row at the left edge of its slab.
     pos: Pos2,
 }
-struct Bus<'a> {
+struct Slab<'a> {
     hub: &'a Hub,
-    x: f32,
-    top: f32,
-    bottom: f32,
-    root: Option<usize>,
-    link: Option<(Pos2, Speed)>,
+    /// The port and device this hub is, unless it is a controller.
+    port: Option<(&'a Port, &'a Device)>,
+    root: usize,
+    rect: Rect,
+    rows: Vec<Row<'a>>,
+}
+/// What a cable leads to in the next column.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Device,
+    Hub,
+    Advice,
+}
+struct Cable<'a> {
+    port: &'a Port,
+    end: End,
+    /// Socket and far end. Advice about a taken socket hangs without a cable.
+    from: Option<Pos2>,
+    to: Pos2,
 }
 /// The suggested port pulses only briefly. An idle window must not redraw.
 const PULSE: Duration = Duration::from_secs(6);
 
 #[derive(Default)]
 struct Plan<'a> {
-    rows: Vec<Row<'a>>,
-    buses: Vec<Bus<'a>>,
+    slabs: Vec<Slab<'a>>,
+    cables: Vec<Cable<'a>>,
     size: Vec2,
 }
 struct Rules<'a> {
@@ -60,87 +84,160 @@ impl Rules<'_> {
         }
         out
     }
+    /// Rows of a hub that is drawn as a slab. A folded one has none.
+    fn inside<'a>(&self, port: &'a Port) -> Option<(&'a Hub, Vec<Vec<&'a Port>>)> {
+        let hub = port.device.as_ref()?.hub.as_ref()?;
+        let folded = self.map.folded.contains(&port.key);
+        Some((hub, if folded { vec![] } else { self.rows(hub) }))
+    }
+}
+fn tall(rows: usize) -> f32 {
+    if rows == 0 {
+        HEAD
+    } else {
+        HEAD + rows as f32 * PITCH + FOOT
+    }
 }
 impl<'a> Plan<'a> {
     fn new(s: &'a Snapshot, rules: &Rules) -> Self {
         let mut plan = Self::default();
-        let mut y = 74.;
+        let mut y = 0.;
         for (i, h) in s.roots.iter().enumerate() {
-            let mut free = vec![y; 8];
             let rows = rules.rows(h);
             if rows.is_empty() && rules.map.disks {
                 continue;
             }
-            plan.hub(h, rows, rules, Some(i), 0, y, None, &mut free);
-            y = free.iter().copied().fold(y, f32::max) + 74.;
+            let mut free = vec![y; 12];
+            plan.hub(h, None, i, rows, rules, 0, y, &mut free);
+            y = free.iter().copied().fold(y, f32::max) + GAP;
         }
-        plan.size.y = (y - 74. - PITCH + 30.).max(60.);
+        plan.size.y = (y - GAP * 2.).max(60.);
         plan
     }
+    /// `free` is the first unused height of every column.
     #[allow(clippy::too_many_arguments)]
     fn hub(
         &mut self,
         hub: &'a Hub,
+        port: Option<(&'a Port, &'a Device)>,
+        root: usize,
         rows: Vec<Vec<&'a Port>>,
         rules: &Rules,
-        root: Option<usize>,
         depth: usize,
-        start: f32,
-        link: Option<(Pos2, Speed)>,
+        top: f32,
         free: &mut Vec<f32>,
     ) {
         let x = depth as f32 * NEXT;
-        let n = rows.len().max(1) as f32;
-        free[depth] = start + n * PITCH;
-        self.buses.push(Bus {
-            hub,
-            x,
-            top: start - 18.,
-            bottom: start + (n - 1.) * PITCH + 18.,
-            root,
-            link,
-        });
-        self.size.x = self.size.x.max(x + CARD + CARD_SIZE.x);
-        for (i, ports) in rows.into_iter().enumerate() {
-            let pos = pos2(x, start + i as f32 * PITCH);
-            let device = ports[0].device.as_ref();
-            if let Some(d) = device
-                && let Some(sub) = &d.hub
-                && !rules.map.folded.contains(&ports[0].key)
-                && depth + 1 < free.len()
-            {
-                let inner = rules.rows(sub);
-                if !inner.is_empty() {
-                    // Centre a child next to its card while columns stay in order.
-                    let want = pos.y - ((inner.len() - 1) / 2) as f32 * PITCH;
-                    let from = pos + vec2(CARD + CARD_SIZE.x, 0.);
-                    let at = want.max(free[depth + 1]);
-                    let link = Some((from, d.speed));
-                    self.hub(sub, inner, rules, None, depth + 1, at, link, free);
+        let body = rect(x, top, SLAB, tall(rows.len()));
+        free[depth] = free[depth].max(body.bottom() + GAP);
+        self.size.x = self.size.x.max(body.right());
+        let last = depth + 1 == free.len();
+        let next = depth + 1;
+        let mut ends = Vec::new();
+        for (i, ports) in rows.iter().enumerate() {
+            let y = top + HEAD + (i as f32 + 0.5) * PITCH;
+            let from = pos2(body.right(), y);
+            let p = ports[0];
+            if p.device.is_some() && !last {
+                match rules.inside(p) {
+                    Some((_, r)) => ends.push((p, End::Hub, Some(from), tall(r.len()), HEAD * 0.5)),
+                    None => ends.push((p, End::Device, Some(from), ITEM.y, ITEM.y * 0.5)),
                 }
             }
-            self.rows.push(Row { ports, pos });
+            if rules.targets.contains(p.key.as_str()) && !last {
+                let from = p.device.is_none().then_some(from);
+                ends.push((p, End::Advice, from, NOTE.y, NOTE.y * 0.5));
+            }
+        }
+        // Every end wants to be level with its socket. Where they need more room
+        // than the sockets, the fan opens to both sides.
+        let place = |lift: f32| {
+            let mut y = free.get(next).copied().unwrap_or(top);
+            let mut late = 0_f32;
+            let mut tops = Vec::new();
+            for (_, _, from, h, anchor) in &ends {
+                let want = from.map_or(y, |f| f.y - anchor - lift);
+                let at = want.max(y);
+                late = late.max(at - want);
+                tops.push(at);
+                y = at + h + if *h > ITEM.y { GAP } else { 4. };
+            }
+            (tops, late)
+        };
+        let (_, late) = place(0.);
+        let (tops, _) = place(late * 0.5);
+        self.slabs.push(Slab {
+            hub,
+            port,
+            root,
+            rect: body,
+            rows: rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, ports)| Row {
+                    ports,
+                    pos: pos2(x, top + HEAD + (i as f32 + 0.5) * PITCH),
+                })
+                .collect(),
+        });
+        for ((port, end, from, h, anchor), y) in ends.into_iter().zip(tops) {
+            let left = x + NEXT;
+            self.cables.push(Cable {
+                port,
+                end,
+                from,
+                to: pos2(left, y + anchor),
+            });
+            free[next] = y + h + GAP;
+            let wide = match end {
+                End::Device => ITEM.x,
+                End::Advice => NOTE.x,
+                End::Hub => SLAB,
+            };
+            self.size.x = self.size.x.max(left + wide);
+            if let (End::Hub, Some(d), Some((sub, rows))) =
+                (end, port.device.as_ref(), rules.inside(port))
+            {
+                self.hub(sub, Some((port, d)), root, rows, rules, next, y, free);
+            }
         }
     }
-}
-/// A bubble next to a socket, drawn on glass after the map itself.
-pub struct Callout {
-    pub body: Rect,
-    pub drop: Pos2,
-    pub scale: f32,
-    pub tip: words::Tip,
-    pub subject: String,
+    /// The area of a port and what is plugged into it.
+    fn find(&self, key: &str) -> Option<Rect> {
+        let rows = self.slabs.iter().flat_map(|s| &s.rows);
+        let row = rows
+            .filter(|w| w.ports.iter().any(|p| p.key == key))
+            .map(|w| Rect::from_min_size(w.pos - vec2(0., PITCH * 0.5), vec2(SLAB, PITCH)))
+            .next()?;
+        let end = self.cables.iter().find(|c| c.port.key == key);
+        Some(end.map_or(row, |c| {
+            row.union(Rect::from_min_size(c.to - vec2(0., ITEM.y * 0.5), ITEM))
+        }))
+    }
 }
 pub const INSPECTOR: f32 = 344.;
+/// Panes at the side have almost square corners, like the slabs.
+pub const CORNER: f32 = 13.;
 const TOOLS: [(Icon, &str, &str); 7] = [
     (Icon::Advice, "Port assistant", "Asystent portów"),
-    (Icon::Filter, "Filters", "Filtry"),
+    (Icon::Filter, "View", "Widok"),
     (Icon::Minus, "Zoom out", "Pomniejsz"),
     (Icon::Plus, "Zoom in", "Powiększ"),
     (Icon::Fit, "Fit to window", "Dopasuj do okna"),
     (Icon::Lens, "Magnifier", "Lupa"),
     (Icon::Refresh, "Refresh", "Odśwież"),
 ];
+/// A cable with some slack between a socket and a device.
+fn slack(a: Pos2, b: Pos2) -> Vec<Pos2> {
+    let bend = vec2((b.x - a.x) * 0.55, 0.);
+    CubicBezierShape::from_points_stroke(
+        [a, a + bend, b - bend, b],
+        false,
+        Color32::TRANSPARENT,
+        Stroke::NONE,
+    )
+    .flatten(Some(0.15))
+}
 impl App {
     pub fn assistant_open(&self) -> bool {
         self.select.is_empty() && !self.map.quiet && self.snap.generation > 0
@@ -149,19 +246,19 @@ impl App {
         let open = !self.select.is_empty() || self.assistant_open();
         open.then(|| {
             Rect::from_min_max(
-                pos2(r.right() - 20. - INSPECTOR, r.top() + 86.),
-                r.max - vec2(20., 18.),
+                pos2(r.right() - 20. - INSPECTOR, r.top() + TOP),
+                r.max - vec2(20., 20.),
             )
         })
     }
     fn tools_rect(&self, r: Rect) -> Rect {
         let right = self.inspector_rect(r).map_or(r.right(), |i| i.left()) - 20.;
         let w = TOOLS.len() as f32 * 38. + 14.;
-        rect(right - w, r.bottom() - 64., w, 46.)
+        rect(right - w, r.bottom() - 66., w, 46.)
     }
     fn filter_rect(&self, r: Rect) -> Rect {
         let t = self.tools_rect(r);
-        rect(t.left(), t.top() - 142., 286., 128.)
+        rect(t.left(), t.top() - 176., 286., 162.)
     }
     pub fn map_panes(&self, r: Rect) -> Vec<Rect> {
         let mut v = vec![self.tools_rect(r)];
@@ -171,48 +268,10 @@ impl App {
         }
         v
     }
-    /// Cards, sockets and lines. Returns the bubbles that belong on glass.
-    pub fn map_view(&mut self, ui: &mut Ui, r: Rect, busy: bool) -> Vec<Callout> {
-        let (l, pal, snap) = (self.lang, self.pal, self.snap.clone());
+    /// Pan, zoom and selection by clicking on nothing. Returns the free area.
+    fn map_moves(&mut self, ui: &mut Ui, r: Rect, plan: &Plan, busy: bool) {
         let ctx = ui.ctx().clone();
-        let p = ui.painter().with_clip_rect(r);
-        let open = Rect::from_min_max(
-            r.min + vec2(64., if r.width() < 1200. { 122. } else { 96. }),
-            pos2(
-                self.inspector_rect(r).map_or(r.right(), |i| i.left()) - 40.,
-                r.bottom() - 78.,
-            ),
-        );
-        if snap.roots.is_empty() {
-            let (title, body) = if snap.generation == 0 {
-                (l.t("Looking for USB devices…", "Szukam urządzeń USB…"), "")
-            } else {
-                (
-                    l.t("No USB controllers found", "Nie znaleziono kontrolerów USB"),
-                    l.t(
-                        "The system does not share USB information here. Run with --demo to look around.",
-                        "System nie udostępnia tu informacji o USB. Uruchom z --demo, żeby się rozejrzeć.",
-                    ),
-                )
-            };
-            centered(&p, open.center(), title, 20., true, pal.ink);
-            centered(
-                &p,
-                open.center() + vec2(0., 28.),
-                body,
-                13.5,
-                false,
-                pal.sub,
-            );
-            return vec![];
-        }
-        let advice = self.advice.clone();
-        let rules = Rules {
-            map: &self.map,
-            expert: self.settings.expert,
-            targets: advice.iter().filter_map(|a| a.target()).collect(),
-        };
-        let plan = Plan::new(&snap, &rules);
+        let open = self.map_open(r);
         if self.map.size != plan.size && self.map.size != Vec2::ZERO && self.map.zoom < 1. {
             self.map.fit = true
         }
@@ -229,22 +288,24 @@ impl App {
         }
         if self.map.fit {
             let z = (open.width() / plan.size.x).min(open.height() / plan.size.y);
-            self.map.zoom = z.clamp(0.68, 1.);
+            self.map.zoom = z.clamp(0.72, 1.);
             self.map.pan = open.min - r.min;
             self.map.fit = false;
             self.map.reveal = true;
         }
         if std::mem::take(&mut self.map.reveal)
-            && let Some(row) = plan
-                .rows
-                .iter()
-                .find(|w| w.ports.iter().any(|p| p.key == self.select))
+            && let Some(area) = plan.find(&self.select)
         {
             let z = self.map.zoom;
-            let min = r.min + self.map.pan + row.pos.to_vec2() * z;
-            let seen = Rect::from_min_size(min, vec2(CARD + CARD_SIZE.x, 40.) * z);
+            let min = r.min + self.map.pan;
+            let seen =
+                Rect::from_min_max(min + area.min.to_vec2() * z, min + area.max.to_vec2() * z);
             let shift = |a: f32, b: f32, from: f32, to: f32| {
-                if a < from { from - a } else { (to - b).min(0.) }
+                if a < from {
+                    from - a
+                } else {
+                    (to - b).min(0.).max(from - a)
+                }
             };
             self.map.pan += vec2(
                 shift(seen.left(), seen.right(), open.left(), open.right()),
@@ -253,293 +314,417 @@ impl App {
         }
         let pointer = ctx.pointer_hover_pos().filter(|_| !busy);
         let free = |m: &Pos2| {
-            r.contains(*m) && m.y > 76. && !self.map_panes(r).iter().any(|g| g.contains(*m))
+            r.contains(*m) && m.y > TOP && !self.map_panes(r).iter().any(|g| g.contains(*m))
         };
         if let Some(m) = pointer.filter(free) {
             let (wheel, pinch) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             self.zoom_at(m - r.min, (wheel * 0.003).exp() * pinch);
         }
+    }
+    fn map_open(&self, r: Rect) -> Rect {
+        Rect::from_min_max(
+            r.min + vec2(28., TOP),
+            pos2(
+                self.inspector_rect(r).map_or(r.right(), |i| i.left()) - 24.,
+                r.bottom() - 84.,
+            ),
+        )
+    }
+    /// Slabs, sockets, cables and devices.
+    pub fn map_view(&mut self, ui: &mut Ui, r: Rect, busy: bool) {
+        let (l, pal, snap) = (self.lang, self.pal, self.snap.clone());
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(r);
+        if snap.roots.is_empty() {
+            let (title, body) = if snap.generation == 0 {
+                (l.t("Looking for USB devices…", "Szukam urządzeń USB…"), "")
+            } else {
+                (
+                    l.t("No USB controllers found", "Nie znaleziono kontrolerów USB"),
+                    l.t(
+                        "The system does not share USB information here. Run with --demo to look around.",
+                        "System nie udostępnia tu informacji o USB. Uruchom z --demo, żeby się rozejrzeć.",
+                    ),
+                )
+            };
+            let c = self.map_open(r).center();
+            centered(&p, c, title, 20., true, pal.ink);
+            centered(&p, c + vec2(0., 28.), body, 13.5, false, pal.sub);
+            return;
+        }
+        let advice = self.advice.clone();
+        let targets = advice.iter().filter_map(|a| a.target()).collect();
+        let state = std::mem::take(&mut self.map);
+        let rules = Rules {
+            map: &state,
+            expert: self.settings.expert,
+            targets,
+        };
+        let plan = Plan::new(&snap, &rules);
+        self.map = state;
+        self.map_moves(ui, r, &plan, busy);
         let z = self.map.zoom;
         let origin = r.min + self.map.pan;
         let at = |v: Pos2| origin + v.to_vec2() * z;
+        let zoomed = |v: Rect| Rect::from_min_max(at(v.min), at(v.max));
         let size = |s: f32| (s * z * 2.).round() * 0.5;
         let motion = self.motion();
-        // Rows glide to a new place when something above them appears.
+        // Everything glides to a new place when something above it appears.
         let glide = |key: &str, y: f32| {
-            let id = Id::new(("row", key));
+            let id = Id::new(("glide", key));
             spring(&ctx, id, y, motion, 260., 26.).0
         };
-        for bus in &plan.buses {
-            if let Some((from, speed)) = bus.link {
-                let y = from.y.clamp(bus.top + 6., bus.bottom - 6.);
-                let (a, b) = (at(from), at(pos2(bus.x, y)));
-                let bend = vec2((b.x - a.x) * 0.5, 0.);
-                p.add(CubicBezierShape::from_points_stroke(
-                    [a, a + bend, b - bend, b],
-                    false,
-                    Color32::TRANSPARENT,
-                    Stroke::new(3. * z, pal.speed(speed)),
-                ));
-            }
-            let body = Rect::from_min_max(
-                at(pos2(bus.x - 4., bus.top)),
-                at(pos2(bus.x + 4., bus.bottom)),
-            );
-            p.rect_filled(body, 3. * z, pal.ink);
-            let Some(index) = bus.root else { continue };
-            let (title, mut note) = self.root_name(bus.hub, index);
-            if self.settings.expert && !bus.hub.name.is_empty() {
-                note = bus.hub.name.clone();
-            }
-            let head = pos2(bus.x - 12., bus.top - 36.);
-            text(&p, at(head), &title, size(16.), true, pal.ink);
-            let (note, c) = match bus.hub.error {
-                Some(code) => (
-                    format!("{note} · {} ({code})", l.t("no access", "brak dostępu")),
-                    pal.warn,
-                ),
-                None => (note, pal.sub),
-            };
-            let w = 480. * z;
-            cropped(&p, at(head + vec2(0., 20.)), &note, size(12.), w, false, c);
-        }
+        let fresh = std::mem::take(&mut self.map.fresh);
         let needle = self.search.trim().to_lowercase();
-        let mut picked = None;
-        let mut fold = None;
-        let mut callouts = vec![];
-        let mut seen = HashMap::new();
-        for row in &plan.rows {
-            let port = row.ports[0];
-            let device = port.device.as_ref();
-            let y = glide(&port.key, row.pos.y);
-            let a = at(pos2(row.pos.x, y));
-            let target = advice
-                .iter()
-                .find(|a| a.target() == Some(port.key.as_str()));
-            let slow = advice.iter().any(|a| a.subject() == port.key);
-            let bad = device.is_some_and(|d| d.failed()) || port.error.is_some() || slow;
-            let c = match device {
-                _ if bad => pal.speed(Speed::High).lerp_to_gamma(ORANGE, 1.),
-                Some(d) => pal.speed(d.speed),
-                None => pal.faint,
-            };
-            let name = match row.ports.len() {
-                1 => self.port_name(port),
-                n => {
-                    let kind = if port.type_c {
-                        "USB-C"
-                    } else {
-                        l.t("Ports", "Porty")
-                    };
-                    format!("{kind} {}–{}", port.number, row.ports[n - 1].number)
-                }
-            };
-            let words = match device {
-                Some(d) => format!(
-                    "{name} {} {} {} {} {}",
-                    d.id.name,
-                    d.hardware_id(),
-                    l.kind(d.kind()),
-                    d.id.manufacturer,
-                    self.whereabouts(port, d),
-                )
-                .to_lowercase(),
-                None => format!("{name} {}", l.t("free", "wolny")).to_lowercase(),
-            };
-            let hit_search = needle.is_empty() || words.contains(&needle);
+        let speed_of = |d: &Device| (gauge(d.speed), gauge(d.max_speed.max(d.speed)) + 4.);
+        let failing = |p: &Port| {
+            p.error.is_some()
+                || p.device.as_ref().is_some_and(|d| d.failed())
+                || advice.iter().any(|a| a.subject() == p.key)
+        };
+        let color = |p: &Port| match &p.device {
+            _ if failing(p) => ORANGE,
+            Some(d) => pal.speed(d.speed),
+            None if p.usb3 => pal.speed(Speed::Super),
+            None => pal.faint,
+        };
+        let target = |p: &Port| {
+            let key = Some(p.key.as_str());
+            advice.iter().find(|a| a.target() == key)
+        };
+        let said: HashMap<&str, String> = snap
+            .ports()
+            .into_iter()
+            .map(|port| {
+                let name = self.port_name(port);
+                let s = match &port.device {
+                    Some(d) => format!(
+                        "{name} {} {} {} {} {}",
+                        d.id.name,
+                        d.hardware_id(),
+                        l.kind(d.kind()),
+                        d.id.manufacturer,
+                        self.whereabouts(port, d),
+                    ),
+                    None => format!("{name} {}", l.t("free", "wolny")),
+                };
+                (port.key.as_str(), s.to_lowercase())
+            })
+            .collect();
+        let words = |port: &Port| said.get(port.key.as_str()).map_or("", String::as_str);
+        let faded = |port: &Port| {
             let mut q = p.clone();
-            if !hit_search {
+            if !needle.is_empty() && !words(port).contains(&needle) {
                 q.set_opacity(0.22)
             }
-            let q = &q;
-            let selected = self.select == port.key;
-            let socket_at = Rect::from_center_size(a + vec2(37., 0.) * z, vec2(36., 18.) * z);
-            let label_at = a + vec2(66., -12.) * z;
-            let heavy = device.is_some_and(|d| d.speed >= Speed::Super);
-            if let Some(d) = device {
-                let card = Rect::from_min_size(a + vec2(CARD, -24.) * z, CARD_SIZE * z);
-                let id = Id::new(("card", &port.key));
-                if self.map.fresh.remove(&port.key) && motion {
-                    set_spring(&ctx, id, 150.);
-                }
-                let (off, _) = spring(&ctx, id, 0., motion, 210., 17.);
-                let card = card.translate(vec2(off * z, 0.));
-                seen.insert(port.key.clone(), (pos2(row.pos.x, y), d.id.name.clone()));
-                let area = Rect::from_min_max(a - vec2(0., 24.) * z, card.max);
-                let res = hit(ui, ("node", &port.key), area.intersect(r), &words);
+            q
+        };
+        // How far each slab is from its place, by the key of its hub.
+        let off: HashMap<&str, f32> = plan
+            .slabs
+            .iter()
+            .map(|s| {
+                let key = s.port.map_or(s.hub.path.as_str(), |p| p.0.key.as_str());
+                (key, glide(key, s.rect.top()) - s.rect.top())
+            })
+            .collect();
+        let shift = |s: &Slab| {
+            let key = s.port.map_or(s.hub.path.as_str(), |p| p.0.key.as_str());
+            vec2(0., off.get(key).copied().unwrap_or_default())
+        };
+        let owner: HashMap<&str, Vec2> = plan
+            .slabs
+            .iter()
+            .flat_map(|s| s.rows.iter().map(|w| (w.ports[0].key.as_str(), shift(s))))
+            .collect();
+        // Cables first, so that the glass of the slabs lies on top of them.
+        let mut ends = Vec::new();
+        for c in &plan.cables {
+            let key = &c.port.key;
+            let mut to = c.to;
+            match c.end {
+                End::Hub => to.y += off.get(key.as_str()).copied().unwrap_or_default(),
+                End::Device => to.y = glide(key, to.y),
+                End::Advice => to.y = glide(&format!("{key} advice"), to.y),
+            }
+            let id = Id::new(("arrive", key));
+            if c.end != End::Advice && fresh.contains(key) && motion {
+                set_spring(&ctx, id, 130.);
+            }
+            let arrive = spring(&ctx, id, 0., motion, 210., 17.).0;
+            to.x += if c.end == End::Device { arrive } else { 0. };
+            ends.push(to);
+            let Some(from) = c.from else { continue };
+            let from = from + owner.get(key.as_str()).copied().unwrap_or_default();
+            let q = faded(c.port);
+            let ink = color(c.port);
+            // Ends a little under the glass on both sides.
+            let (a, b) = (at(from - vec2(14., 0.)), at(to + vec2(8., 0.)));
+            let path = slack(a, b);
+            if let (Some(d), true) = (&c.port.device, c.end != End::Advice) {
+                let (core, wide) = speed_of(d);
+                let core = if d.failed() { 0. } else { core };
+                tube(&q, &path, wide * z, core * z, ink, pal);
+            } else {
+                let beat = if motion && self.map.pulse.elapsed() < PULSE {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                    0.5 + 0.5 * (ctx.input(|i| i.time) * 2.4).sin() as f32
+                } else {
+                    0.35
+                };
+                let wide = gauge(Speed::Super) + 4.;
+                let c = pal.speed(Speed::Super);
+                let core = (wide - 4.) * z;
+                tube(
+                    &q,
+                    &path,
+                    wide * z,
+                    core,
+                    c.gamma_multiply(0.12 + 0.4 * beat),
+                    pal,
+                );
+            }
+        }
+        // The chosen device lies under a drop of glass that flows to the next one.
+        let chosen = plan
+            .cables
+            .iter()
+            .zip(&ends)
+            .find(|(c, _)| c.port.key == self.select && c.end == End::Device);
+        let drop = chosen.map(|(_, to)| {
+            let id = Id::new("chosen");
+            if ctx.data(|d| d.get_temp::<bool>(id)) != Some(true) {
+                set_spring(&ctx, id.with("x"), to.x);
+                set_spring(&ctx, id.with("y"), to.y);
+            }
+            let x = spring(&ctx, id.with("x"), to.x, motion, 300., 26.);
+            let y = spring(&ctx, id.with("y"), to.y, motion, 300., 26.);
+            let long = (y.1.abs() * 0.03).min(26.);
+            let c = pos2(x.0 + ITEM.x * 0.5 - 4., y.0);
+            zoomed(Rect::from_center_size(
+                c,
+                ITEM + vec2(-long * 0.4, long - 4.),
+            ))
+        });
+        ctx.data_mut(|d| d.insert_temp(Id::new("chosen"), drop.is_some()));
+        let notes: Vec<(&Cable, Rect)> = plan
+            .cables
+            .iter()
+            .zip(&ends)
+            .filter(|(c, _)| c.end == End::Advice)
+            .map(|(c, to)| {
+                let at = Rect::from_min_size(*to - vec2(0., NOTE.y * 0.5), NOTE);
+                (c, zoomed(at))
+            })
+            .collect();
+        let mut glass: Vec<Blob> = plan
+            .slabs
+            .iter()
+            .map(|s| Blob::pane(zoomed(s.rect.translate(shift(s))), CORNER * z))
+            .collect();
+        glass.extend(notes.iter().map(|n| Blob::pane(n.1, 20. * z)));
+        glass.extend(drop.map(|d| Blob::pane(d, CORNER * z)));
+        glass.retain(|b| b.rect.expand(40.).intersects(r));
+        let regions: Vec<Rect> = glass.iter().map(|b| b.rect).collect();
+        self.capture(ui, 0, &regions);
+        let look = Look {
+            level: 0,
+            ..self.look(14. * z, 1.)
+        };
+        for b in glass {
+            pour(&p, self.engine.as_ref(), self.finish(), &[b], &look)
+        }
+        let mut picked = None;
+        let mut fold = None;
+        let mut seen = HashMap::new();
+        for s in &plan.slabs {
+            let body = s.rect.translate(shift(s));
+            let head = body.min + vec2(18., 0.);
+            let mut title = self.root_name(s.hub, s.root);
+            let mut q = p.clone();
+            let mut ink = pal.sub;
+            let on = s.port.is_some_and(|(port, _)| port.key == self.select);
+            if let Some((port, d)) = s.port {
+                q = faded(port);
+                let area = zoomed(Rect::from_min_size(body.min, vec2(SLAB, HEAD)));
+                let res = hit(ui, ("node", &port.key), area.intersect(r), words(port));
                 if res.clicked() {
                     picked = Some(port.key.clone())
                 }
-                let width = if heavy { 3. } else { 2. };
-                q.line_segment([a, card.left_center()], Stroke::new(width * z, c));
-                socket(q, socket_at, c, pal.card, port.type_c, true);
-                let label = if slow && !d.failed() && port.type_c {
-                    c
-                } else if bad {
-                    pal.warn
-                } else {
-                    pal.sub
-                };
-                cropped(q, label_at, &name, size(12.), 148. * z, bad, label);
-                let lift = ease(&ctx, res.id.with("lift"), res.hovered(), motion, 0.14);
-                let drop = Shadow {
-                    offset: [0, (2. + 3. * lift) as i8],
-                    blur: (8. + 8. * lift) as u8,
-                    spread: 0,
-                    color: Color32::from_black_alpha(if pal.dark { 90 } else { 30 }),
-                };
-                q.add(drop.as_shape(card, 12. * z));
-                let edge = if selected {
-                    Stroke::new(2.0_f32, pal.ink)
-                } else if !needle.is_empty() && hit_search {
-                    Stroke::new(2.0_f32, pal.brand)
-                } else if bad {
-                    Stroke::new(1.6_f32, ORANGE)
-                } else {
-                    Stroke::new(1.0_f32, pal.line)
-                };
-                q.rect(card, 12. * z, pal.card, edge, StrokeKind::Inside);
-                let tile = Rect::from_center_size(
-                    card.left_center() + vec2(24., 0.) * z,
-                    Vec2::splat(27. * z),
-                );
-                q.rect_filled(tile, 7. * z, c.gamma_multiply(0.15));
-                draw(q, of(d), tile.center(), 17. * z, 2., c);
-                let hub = d.hub.as_ref().filter(|h| !h.ports.is_empty());
-                let room = CARD_SIZE.x - if hub.is_some() { 78. } else { 56. };
-                let tail =
-                    d.id.volumes
-                        .iter()
-                        .map(|v| v.drive.as_str())
-                        .chain(d.serial_port())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                let tail_w = if tail.is_empty() {
-                    0.
-                } else {
-                    galley(q, &tail, size(13.), true, pal.ink, 80. * z).size().x / z + 14.
-                };
-                let line = card.left_center() + vec2(46., -8.) * z;
-                let w = (room - tail_w) * z;
-                let w = cropped(q, line, &d.id.name, size(13.), w, true, pal.ink);
-                if !tail.is_empty() {
-                    let dot = line + vec2(w + 7. * z, 0.);
-                    q.circle_filled(dot, 1.6 * z, pal.sub);
-                    text(q, dot + vec2(7. * z, 0.), &tail, size(13.), true, pal.ink);
-                }
-                let note = if d.failed() {
-                    l.t("does not work", "nie działa").to_owned()
-                } else if d.limited() {
-                    let can = l.t("can do", "potrafi");
-                    format!("{}, {can} {}", d.speed.label(), d.max_speed.label())
-                } else if let Some(h) = hub {
-                    let ports = l.plural(
-                        h.ports.len(),
-                        ["port", "ports"],
-                        ["port", "porty", "portów"],
-                    );
-                    format!("{} · {ports}", d.speed.label())
-                } else if d.disk() {
-                    format!(
-                        "{} · {}",
-                        d.speed.label(),
-                        l.t("full speed", "pełna prędkość")
-                    )
-                } else {
-                    d.speed.label().to_owned()
-                };
-                let c = if bad { pal.warn } else { pal.sub };
-                let at_note = card.left_center() + vec2(46., 9.) * z;
-                cropped(q, at_note, &note, size(12.), room * z, false, c);
-                if let Some(h) = hub {
-                    let folded = self.map.folded.contains(&port.key);
-                    let knob = card.right_center() - vec2(20., 0.) * z;
-                    let area = Rect::from_center_size(knob, Vec2::splat(24. * z));
-                    let say = if folded {
-                        l.t("Expand", "Rozwiń")
-                    } else {
-                        l.t("Fold", "Zwiń")
-                    };
-                    let res = hit(ui, ("fold", &port.key), area.intersect(r), say);
-                    if res.clicked() {
-                        fold = Some(port.key.clone())
-                    }
-                    if res.hovered() {
-                        q.circle_filled(knob, 12. * z, pal.hover);
-                    }
-                    if folded {
-                        let n = h.ports.iter().filter(|p| p.device.is_some()).count();
-                        centered(q, knob, &format!("+{n}"), size(12.), true, pal.sub);
-                    } else {
-                        draw(q, Icon::Minus, knob, 13. * z, 2.2, pal.faint);
-                    }
+                title = (d.id.name.clone(), self.state(d));
+                if failing(port) {
+                    ink = pal.warn
                 }
             } else {
-                let area = Rect::from_min_max(a - vec2(0., 20.) * z, a + vec2(210., 20.) * z);
-                let res = hit(ui, ("node", &port.key), area.intersect(r), &words);
+                title.1 = title.1.split(" · ").next().unwrap_or_default().to_owned();
+                if self.settings.expert && !s.hub.name.is_empty() {
+                    title.1 = s.hub.name.clone();
+                }
+                if let Some(code) = s.hub.error {
+                    let e = l.t("no access", "brak dostępu");
+                    title.1 = format!("{}, {e} ({code})", title.1);
+                    ink = pal.warn;
+                }
+            }
+            if on {
+                let edge = Stroke::new(2.0_f32, pal.ink);
+                q.rect_stroke(zoomed(body), CORNER * z, edge, StrokeKind::Inside);
+            }
+            let inner = s.port.and_then(|(_, d)| d.hub.as_ref());
+            let inner = inner.filter(|h| !h.ports.is_empty());
+            let room = (SLAB - if inner.is_some() { 66. } else { 34. }) * z;
+            let line = at(head + vec2(0., 23.));
+            cropped(&q, line, &title.0, size(15.), room, true, pal.ink);
+            let line = at(head + vec2(0., 41.));
+            cropped(&q, line, &title.1, size(12.), room, false, ink);
+            if let (Some(h), Some((port, _))) = (inner, s.port) {
+                let folded = self.map.folded.contains(&port.key);
+                let knob = at(body.right_top() + vec2(-26., HEAD * 0.5));
+                let area = Rect::from_center_size(knob, Vec2::splat(28. * z));
+                let say = if folded {
+                    l.t("Expand", "Rozwiń")
+                } else {
+                    l.t("Fold", "Zwiń")
+                };
+                let res = hit(ui, ("fold", &port.key), area.intersect(r), say);
+                if res.clicked() {
+                    fold = Some(port.key.clone())
+                }
+                if res.hovered() {
+                    q.rect_filled(area, 8. * z, pal.hover);
+                }
+                if folded {
+                    let n = h.ports.iter().filter(|p| p.device.is_some()).count();
+                    centered(&q, knob, &format!("+{n}"), size(12.5), true, pal.ink);
+                } else {
+                    draw(&q, Icon::Minus, knob, 14. * z, 2.2, pal.sub);
+                }
+            }
+            for row in &s.rows {
+                let port = row.ports[0];
+                let a = row.pos + shift(s);
+                let area = Rect::from_min_size(a - vec2(-6., 19.), vec2(SLAB - 12., 38.));
+                let q = faded(port);
+                let name = match row.ports.len() {
+                    1 => self.port_name(port),
+                    n => {
+                        let kind = if port.type_c {
+                            "USB-C"
+                        } else {
+                            l.t("Ports", "Porty")
+                        };
+                        format!("{kind} {}–{}", port.number, row.ports[n - 1].number)
+                    }
+                };
+                let res = hit(ui, ("port", &port.key), zoomed(area).intersect(r), &name);
                 if res.clicked() {
                     picked = Some(port.key.clone())
                 }
-                let glow = target.is_some();
-                let c = if glow { pal.speed(Speed::Super) } else { c };
-                let line = Stroke::new(1.6 * z, if glow { c } else { pal.faint });
-                q.line_segment([a, socket_at.left_center()], line);
-                if glow || selected {
-                    let beat = if glow && motion && self.map.pulse.elapsed() < PULSE {
-                        ctx.request_repaint_after(Duration::from_millis(33));
-                        0.5 + 0.5 * (ctx.input(|i| i.time) * 2.4).sin() as f32
-                    } else {
-                        0.6
-                    };
-                    for i in 0..4 {
-                        let grow = (2. + i as f32 * (1.5 + beat)) * z;
-                        let c = c.gamma_multiply(0.2);
-                        q.rect_filled(socket_at.expand(grow), (4. + grow).min(14.), c);
-                    }
+                let on = self.select == port.key;
+                if on || res.hovered() {
+                    let c = if on { pal.raised() } else { pal.hover };
+                    q.rect_filled(zoomed(area), 8. * z, c);
                 }
-                empty_socket(q, socket_at, c, pal.card);
+                let socket_at = Rect::from_center_size(a + vec2(SLAB - 39., 0.), vec2(46., 20.));
+                let free = port.device.is_none();
+                let plugged = if free {
+                    Plugged::Nothing(row.ports.iter().all(|p| p.usb3))
+                } else {
+                    Plugged::Plug(color(port))
+                };
+                socket(&q, zoomed(socket_at), plugged, port.type_c, pal);
+                let (number, label) = name.split_once(", ").unwrap_or((&name, ""));
                 let state = if port.error.is_some() {
                     l.t("no access", "brak dostępu")
+                } else if !free {
+                    ""
                 } else if row.ports.len() > 1 {
                     l.t("free", "wolne")
-                } else if port.usb3 {
-                    l.t("free, USB 3", "wolny, USB 3")
                 } else {
                     l.t("free", "wolny")
                 };
-                let fast = row.ports.len() > 1 && row.ports.iter().all(|p| p.usb3);
-                let state = if fast {
-                    format!("{state}, USB 3")
-                } else {
-                    state.into()
+                let bold = !free;
+                let c = if failing(port) { pal.warn } else { pal.ink };
+                let line = at(a + vec2(18., 0.));
+                let w = text(&q, line, number, size(13.), bold, c) + 7. * z;
+                let label = match (label.is_empty(), state.is_empty()) {
+                    (true, _) => state.to_owned(),
+                    (_, true) => label.to_owned(),
+                    _ => format!("{label}, {state}"),
                 };
-                let c = if glow {
-                    pal.speed_text(Speed::Super)
-                } else {
-                    pal.sub
-                };
-                let pos = a + vec2(66., 0.) * z;
-                let label = format!("{name} · {state}");
-                let bold = glow || selected;
-                let w = cropped(q, pos, &label, size(12.), 400. * z, bold, c);
-                if selected && !glow {
-                    let y = pos.y + 10. * z;
-                    q.hline(pos.x..=pos.x + w, y, Stroke::new(1.5_f32, pal.ink));
-                }
+                let room = (SLAB - 86.) * z - w;
+                let at = line + vec2(w, 0.);
+                cropped(&q, at, &label, size(12.5), room, false, pal.sub);
             }
-            if let Some(advice) = target
-                && let Some(tip) = self.callout(advice)
-            {
-                let free = device.is_none();
-                let dy = if free { -28. } else { 30. };
-                let body = Rect::from_min_size(a + vec2(CARD + 12., dy) * z, vec2(284., 56.) * z);
-                callouts.push(Callout {
-                    drop: a + vec2(if free { 210. } else { CARD - 6. }, dy + 28.) * z,
-                    body,
-                    scale: z,
-                    tip,
-                    subject: advice.subject().into(),
-                });
+        }
+        for (c, to) in plan.cables.iter().zip(&ends) {
+            let (port, Some(d), true) = (c.port, &c.port.device, c.end == End::Device) else {
+                continue;
+            };
+            seen.insert(port.key.clone(), (*to, d.id.name.clone()));
+            let q = faded(port);
+            let area = zoomed(Rect::from_min_size(
+                *to - vec2(4., 26.),
+                ITEM - vec2(0., 4.),
+            ));
+            let res = hit(ui, ("node", &port.key), area.intersect(r), words(port));
+            if res.clicked() {
+                picked = Some(port.key.clone())
+            }
+            let on = self.select == port.key;
+            if res.hovered() && !on {
+                q.rect_filled(area, CORNER * z, pal.hover);
+            }
+            let bad = failing(port);
+            let found = !needle.is_empty() && words(port).contains(&needle);
+            if found {
+                let edge = Stroke::new(2.0_f32, pal.brand);
+                q.rect_stroke(area, CORNER * z, edge, StrokeKind::Inside);
+            }
+            // The cable ends in the device itself.
+            device(&q, d, at(*to + vec2(33., -1.)), 74. * z);
+            let line = at(*to + vec2(72., -9.));
+            let tail: Vec<&str> =
+                d.id.volumes
+                    .iter()
+                    .map(|v| v.drive.as_str())
+                    .chain(d.serial_port())
+                    .collect();
+            let tail = tail.join(" ");
+            let own = if tail.is_empty() {
+                0.
+            } else {
+                galley(&q, &tail, size(14.), false, pal.sub, 90. * z)
+                    .size()
+                    .x
+                    + 8. * z
+            };
+            let room = (ITEM.x - 82.) * z - own;
+            let w = cropped(&q, line, &d.id.name, size(14.5), room, true, pal.ink);
+            if !tail.is_empty() {
+                let at = line + vec2(w + 8. * z, 0.);
+                cropped(&q, at, &tail, size(14.), 90. * z, false, pal.sub);
+            }
+            let c = if bad { pal.warn } else { pal.sub };
+            let line = at(*to + vec2(72., 9.));
+            let room = (ITEM.x - 82.) * z;
+            cropped(&q, line, &self.state(d), size(12.5), room, false, c);
+        }
+        for (c, body) in notes {
+            let Some(advice) = target(c.port) else {
+                continue;
+            };
+            let Some(tip) = self.callout(advice) else {
+                continue;
+            };
+            let w = body.width() - 36. * z;
+            let left = body.left_center() + vec2(20. * z, 0.);
+            let up = vec2(0., 9. * z);
+            cropped(&p, left - up, &tip.title, size(13.5), w, true, pal.ink);
+            cropped(&p, left + up, &tip.body, size(12.), w, false, pal.sub);
+            let id = ("callout", advice.subject());
+            if hit(ui, id, body.intersect(r), &tip.title).clicked() {
+                picked = Some(advice.subject().to_owned())
             }
         }
         self.map.seen = seen;
@@ -550,12 +735,8 @@ impl App {
             }
             let mut q = p.clone();
             q.set_opacity(1. - t);
-            let min = at(*pos) + vec2(CARD + 120. * t * t, -24.) * z;
-            let card = Rect::from_min_size(min, CARD_SIZE * z);
-            let line = Stroke::new(1.0_f32, pal.line);
-            q.rect(card, 12. * z, pal.card, line, StrokeKind::Inside);
-            let line = card.left_center() + vec2(46., -8.) * z;
-            cropped(&q, line, name, size(13.), 170. * z, true, pal.ink);
+            let line = at(*pos + vec2(56. + 120. * t * t, -9.));
+            cropped(&q, line, name, size(14.5), 170. * z, true, pal.ink);
             ctx.request_repaint();
             true
         });
@@ -579,72 +760,69 @@ impl App {
             }
         }
         self.legend(&p, r);
-        callouts
+    }
+    /// Speed of a device in a few words.
+    fn state(&self, d: &Device) -> String {
+        let l = self.lang;
+        let now = d.speed.label();
+        if d.failed() {
+            l.t("does not work", "nie działa").into()
+        } else if d.limited() {
+            let can = l.t("can do", "potrafi");
+            format!("{now}, {can} {}", d.max_speed.label())
+        } else {
+            now.into()
+        }
     }
     fn zoom_at(&mut self, center: Vec2, by: f32) {
         let old = self.map.zoom;
         self.map.zoom = (old * by).clamp(0.3, 2.5);
         self.map.pan = center - (center - self.map.pan) * (self.map.zoom / old);
     }
+    /// The thickness and colour of cables, from slow to fast.
     fn legend(&self, p: &Painter, r: Rect) {
         let (pal, l) = (self.pal, self.lang);
         let end = self.tools_rect(r).left() - 12.;
-        let y = r.bottom() - 38.;
-        let mut x = r.left() + 24.;
+        let y = r.bottom() - 43.;
+        let mut x = r.left() + 28.;
         let slower = l.t("slower than it can", "wolniej, niż potrafi");
-        for (name, c) in [
-            ("12 Mb/s", pal.speed(Speed::Full)),
-            ("480 Mb/s", pal.speed(Speed::High)),
-            ("5 Gb/s", pal.speed(Speed::Super)),
-            ("10 Gb/s", pal.speed(Speed::Plus)),
-            ("20 Gb/s", pal.speed(Speed::Dual)),
-            (slower, ORANGE),
+        for (name, speed, slow) in [
+            ("12 Mb/s", Speed::Full, false),
+            ("480 Mb/s", Speed::High, false),
+            ("5 Gb/s", Speed::Super, false),
+            ("10 Gb/s", Speed::Plus, false),
+            ("20 Gb/s", Speed::Dual, false),
+            (slower, Speed::High, true),
         ] {
             let w = galley(p, name, 12., false, pal.sub, 200.).size().x;
-            if x + 30. + w > end {
+            if x + 32. + w > end {
                 break;
             }
-            p.hline(x..=x + 23., y, Stroke::new(3.0_f32, c));
-            text(p, pos2(x + 31., y), name, 12., false, pal.sub);
-            x += 31. + w + 20.;
+            let (c, wide) = if slow {
+                (ORANGE, Speed::Super)
+            } else {
+                (pal.speed(speed), speed)
+            };
+            let r = Rect::from_center_size(pos2(x + 13., y), vec2(26., gauge(wide) * 0.8 + 3.));
+            vial(p, r, if slow { 0.45 } else { 1. }, c, pal);
+            text(p, pos2(x + 33., y), name, 12., false, pal.sub);
+            x += 33. + w + 20.;
         }
     }
     /// Panes above the map. The scene below has been captured by now.
-    pub fn map_glass(&mut self, ui: &mut Ui, r: Rect, callouts: Vec<Callout>, busy: bool) {
+    pub fn map_glass(&mut self, ui: &mut Ui, r: Rect, busy: bool) {
         let (l, pal, ctx) = (self.lang, self.pal, ui.ctx().clone());
         let p = ui.painter().with_clip_rect(r);
-        for c in &callouts {
-            let z = c.scale;
-            let drop = Rect::from_center_size(c.drop, vec2(20., 18.) * z);
-            let blobs = [Blob::pane(c.body, 26. * z), Blob::pane(drop, 9. * z)];
-            self.pour(&p, &blobs, 10. * z, 22. * z);
-            let w = c.body.width() - 44. * z;
-            let size = |s: f32| (s * z * 2.).round() * 0.5;
-            let left = c.body.left_center() + vec2(24. * z, 0.);
-            let up = vec2(0., 9. * z);
-            cropped(&p, left - up, &c.tip.title, size(13.5), w, true, pal.ink);
-            cropped(&p, left + up, &c.tip.body, size(12.), w, false, pal.sub);
-            if hit(
-                ui,
-                ("callout", &c.subject),
-                c.body.intersect(r),
-                &c.tip.title,
-            )
-            .clicked()
-            {
-                self.select(&c.subject)
-            }
-        }
         if self.map.lens {
             self.capture(ui, 2, &[r]);
             self.lens(ui, r, busy);
         }
         let tools = self.tools_rect(r);
-        let mut blobs = vec![Blob::pane(tools, 23.)];
+        let mut blobs = vec![Blob::pane(tools, CORNER)];
         let filter = self.filter_rect(r);
         if self.map.filters {
             let neck = pos2(tools.left() + 64., tools.top() - 6.);
-            blobs.push(Blob::pane(filter, 24.));
+            blobs.push(Blob::pane(filter, CORNER));
             blobs.push(Blob::pane(
                 Rect::from_center_size(neck, vec2(26., 30.)),
                 13.,
@@ -717,6 +895,11 @@ impl App {
                 }
                 at.y += 34.;
             }
+            let name = l.t("Every port and detail", "Wszystkie porty i szczegóły");
+            if toggle(ui, at, &mut self.settings.expert, name, pal) {
+                self.map.fit = true;
+                self.technical = self.settings.expert;
+            }
         }
         if let Some(pane) = self.inspector_rect(r) {
             let id = Id::new("inspector-in");
@@ -740,9 +923,9 @@ impl App {
             ctx.data_mut(|d| d.insert_temp(id.with("open"), frame));
             let (off, _) = spring(&ctx, id, 0., self.motion(), 320., 27.);
             let pane = pane.translate(vec2(off, 0.));
-            self.pour(&p, &[Blob::pane(pane, 32.)], 24., 1.);
+            self.pour(&p, &[Blob::pane(pane, CORNER)], 20., 1.);
             ui.interact(pane, Id::new("inspector"), Sense::click_and_drag());
-            self.inspector(ui, pane.shrink2(vec2(32., 28.)));
+            self.inspector(ui, pane.shrink2(vec2(28., 26.)));
         }
     }
     /// A round lens at the pointer with its strength in a droplet.
@@ -750,7 +933,7 @@ impl App {
         let ctx = ui.ctx();
         let id = Id::new("lens");
         let last = ctx.data(|d| d.get_temp::<Pos2>(id)).unwrap_or(r.center());
-        let over = |m: &Pos2| r.contains(*m) && !busy && m.y > 76.;
+        let over = |m: &Pos2| r.contains(*m) && !busy && m.y > TOP;
         let blocked =
             |m: &Pos2| self.page == Page::Map && self.map_panes(r).iter().any(|g| g.contains(*m));
         let target = ctx
@@ -822,11 +1005,21 @@ mod tests {
             targets: HashSet::new(),
         };
         let plan = Plan::new(&s, &rules);
-        assert_eq!(plan.rows.len(), s.ports().len());
-        let mut rows: Vec<_> = plan.rows.iter().map(|r| (r.pos.x, r.pos.y)).collect();
-        rows.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        for w in rows.windows(2) {
-            assert!(w[0].0 != w[1].0 || w[1].1 - w[0].1 >= PITCH - 0.1, "{w:?}");
+        let rows: Vec<_> = plan.slabs.iter().flat_map(|s| &s.rows).collect();
+        assert_eq!(rows.len(), s.ports().len());
+        let device = |c: &Cable| Rect::from_min_size(c.to - vec2(0., ITEM.y * 0.5), ITEM);
+        let ends = plan.cables.iter().filter(|c| c.end == End::Device);
+        let all: Vec<Rect> = plan
+            .slabs
+            .iter()
+            .map(|s| s.rect)
+            .chain(ends.map(device))
+            .collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert!(!a.shrink(1.).intersects(*b), "{a:?} {b:?}");
+            }
+            assert!(a.top() >= 0. && a.right() <= plan.size.x && a.bottom() <= plan.size.y + 1.);
         }
     }
     #[test]

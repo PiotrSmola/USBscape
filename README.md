@@ -23,7 +23,7 @@ To look around without your own devices, run `.\USBscape.exe --demo` in PowerShe
 
 ![Map of the demo USB tree with a slow flash drive and the port to move it to](docs/usbscape-map-pl.png)
 
-- **Map.** Lines and sockets are coloured by link speed, orange means slower than the device can go. Scroll to zoom, drag to move, double-click to fit. **Ctrl+F** searches. **Expert** adds identifiers and built-in devices. The toolbar below the map has filters and a 2× lens.
+- **Map.** A cable is as thick as what the device can do and filled as far as the link really goes. Its colour is the link speed, orange means slower than it could be. Scroll to zoom, drag to move, double-click to fit. **Ctrl+F** searches. The toolbar below the map has filters, a 2× lens and **Every port and detail**, which adds identifiers and built-in devices.
 - **Port assistant.** With nothing selected, the pane on the right lists what to move, swap or power differently across the whole computer.
 - **Speed test.** A verdict, the numbers, a chart and the same drive in other ports. Save a result as PNG or CSV in `Pictures/USBscape`.
 - **Compare cables.** Under **Speed test**. Measure a drive, swap the cable, keep the port and measure again.
@@ -106,6 +106,8 @@ cargo run --locked -p usbscape -- --demo
 ```
 
 The executable is in `target/release`. To verify the graphics pipeline separately, set `USBSCAPE_RENDER_DIR` to an existing scratch directory and run `cargo test -p usbscape render_every_view -- --ignored` with a wgpu adapter. `--smoke-ui` starts the demo, renders several frames and exits. For hardware validation, compare the map against a known topology, attach and remove a USB hub, check drive letters or mount paths, and compare the same spare drive on two ports. CI runners cannot demonstrate those physical behaviors.
+
+The pictures of devices and sockets come from `art/render.py`, a Blender script. Its first lines say how to run it.
 
 ## Release
 

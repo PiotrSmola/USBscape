@@ -1,5 +1,5 @@
 //! Speed test: options on the left, a verdict in plain words on the right.
-use crate::{glass::*, icons::*, theme::*, widgets::*, *};
+use crate::{art::*, glass::*, icons::*, theme::*, widgets::*, window::TOP, *};
 use disk_bench::{Grade, MIB, Phase, Report};
 use egui::*;
 use usb_core::{Device, Port, Speed};
@@ -73,8 +73,8 @@ pub fn chart(p: &Painter, r: Rect, report: &Report, speed: Speed, l: Lang, pal: 
         false,
         pal.sub,
     );
-    for i in 0..=4 {
-        let v = plot.max * i as f32 / 4.;
+    for i in 0..=2 {
+        let v = plot.max * i as f32 / 2.;
         let y = plot.at(0., v).y;
         p.hline(area.x_range(), y, hair);
         let s = if plot.max < 10. {
@@ -151,7 +151,7 @@ pub fn chart(p: &Painter, r: Rect, report: &Report, speed: Speed, l: Lang, pal: 
         }
         p.add(mesh);
         for line in lines.into_iter().filter(|v| v.len() > 1) {
-            p.add(Shape::line(line, Stroke::new(2.4_f32, c)));
+            p.add(Shape::line(line, Stroke::new(3.0_f32, c)));
         }
         let about = l.t("about", "ok.");
         let label = |from: f32, to: f32, mbs: f32| {
@@ -193,57 +193,61 @@ pub fn chart(p: &Painter, r: Rect, report: &Report, speed: Speed, l: Lang, pal: 
     }
     plot
 }
-/// The numbers of a finished test, separated by hairlines.
-pub fn metrics(p: &Painter, r: Rect, report: &Report, l: Lang, pal: Palette) {
-    let n = report.metrics.len().min(4);
-    let w = r.width() / 4.;
-    // Sequential first, then random, reading before writing.
+/// The numbers of a finished test. Each tube is as wide as the cable on the map
+/// and filled as far as the drive uses the link.
+pub fn metrics(p: &Painter, r: Rect, report: &Report, speed: Speed, l: Lang, pal: Palette) -> f32 {
+    // Reading on the left, writing on the right, sequential first.
     let mut order: Vec<_> = report.metrics.iter().collect();
     order.sort_by_key(|m| (m.block == 4096, std::cmp::Reverse(m.queue), m.write));
-    for (i, m) in order.into_iter().take(4).enumerate() {
-        let x = r.left() + w * i as f32;
-        let name = match (m.block == 4096, m.write) {
-            (false, false) => l.t("Sequential read", "Odczyt sekwencyjny"),
-            (false, true) => l.t("Sequential write", "Zapis sekwencyjny"),
-            (true, false) => l.t("Random read", "Odczyt losowy"),
-            (true, true) => l.t("Random write", "Zapis losowy"),
+    let gap = 40.;
+    let w = (r.width() - gap) * 0.5;
+    let top = speed.reference_mbs().max(0.1);
+    let mut y = r.top();
+    for pair in order.chunks(2).take(2) {
+        let main = pair[0].block != 4096;
+        let (size, thick) = if main {
+            (38., gauge(speed) + 5.)
+        } else {
+            (20., (gauge(speed) * 0.55).max(3.) + 4.)
         };
-        let block = if m.block == 4096 { "4 KiB" } else { "1 MiB" };
-        let mut note = format!("MB/s · {block}, {} {}", l.t("queue", "kolejka"), m.queue);
-        if w < 165. {
-            note = format!("MB/s · {block}")
+        for (i, m) in pair.iter().enumerate() {
+            let x = r.left() + (w + gap) * i as f32;
+            let mid = y + size * 0.55;
+            let n = text(p, pos2(x, mid), &l.rate(m.mbs), size, true, pal.ink);
+            let base = mid + size * 0.36 - 5.;
+            let unit = if main { 14. } else { 12.5 };
+            text(p, pos2(x + n + 7., base), "MB/s", unit, false, pal.sub);
+            let name = match (main, m.write) {
+                (true, false) => l.t("read", "odczyt").to_owned(),
+                (true, true) => l.t("write", "zapis").to_owned(),
+                (false, write) => {
+                    let s = if write {
+                        l.t("write, small files", "zapis małych plików")
+                    } else {
+                        l.t("read, small files", "odczyt małych plików")
+                    };
+                    format!("{s}, {} {}", l.t("queue", "kolejka"), m.queue)
+                }
+            };
+            let used = n + 52.;
+            let g = galley(p, &name, unit, main, pal.ink, w - used);
+            let at = pos2(x + w - g.size().x, base - g.size().y * 0.5);
+            p.galley(at, g, pal.ink);
+            let bar = rect(x, y + size + 9., w, thick);
+            vial(p, bar, (m.mbs / top) as f32, pal.speed(speed), pal);
         }
-        cropped(p, pos2(x, r.top() + 8.), name, 12., w - 26., true, pal.sub);
-        text(
-            p,
-            pos2(x, r.top() + 36.),
-            &l.rate(m.mbs),
-            35.,
-            true,
-            pal.ink,
-        );
-        cropped(
-            p,
-            pos2(x, r.top() + 64.),
-            &note,
-            12.,
-            w - 26.,
-            false,
-            pal.sub,
-        );
-        if i + 1 < n {
-            let line = Stroke::new(1.0_f32, pal.line);
-            p.vline(x + w - 22., r.top()..=r.top() + 70., line);
-        }
+        y += size + thick + if main { 30. } else { 22. };
     }
+    y
 }
 pub struct Verdict {
     pub word: String,
     pub line: String,
     pub why: String,
-    pub color: Color32,
+    /// The line says it all without the word.
+    pub alone: bool,
 }
-pub fn verdict(t: &Record, max: Option<Speed>, l: Lang, pal: Palette) -> Verdict {
+pub fn verdict(t: &Record, max: Option<Speed>, l: Lang) -> Verdict {
     let pl = l.0;
     let r = &t.result;
     let name = &t.name;
@@ -256,20 +260,18 @@ pub fn verdict(t: &Record, max: Option<Speed>, l: Lang, pal: Palette) -> Verdict
         .fold(0., f64::max);
     let part = (best / t.speed.reference_mbs().max(0.1) * 100.).min(100.);
     let held = max.is_some_and(|m| m > t.speed);
-    let (word, color, line) = match r.grade(t.speed) {
+    let (word, line) = match r.grade(t.speed) {
         _ if r.profile == Profile::Capacity => (
             l.t("Genuine.", "Prawdziwy."),
-            pal.good,
             if pl {
                 format!("{name} naprawdę mieści {}.", l.size(r.bytes))
             } else {
                 format!("{name} really holds {}.", l.size(r.bytes))
             },
         ),
-        Grade::Unknown => (l.t("Done.", "Gotowe."), pal.ink, format!("{name}.")),
+        Grade::Unknown => (l.t("Done.", "Gotowe."), format!("{name}.")),
         _ if held => (
             l.t("Held back.", "Ograniczony."),
-            pal.warn,
             if pl {
                 format!("{name} jest na wolnym łączu {link}.")
             } else {
@@ -278,7 +280,6 @@ pub fn verdict(t: &Record, max: Option<Speed>, l: Lang, pal: Palette) -> Verdict
         ),
         Grade::Fast => (
             l.t("Fast.", "Szybki."),
-            pal.good,
             if pl {
                 format!("{name} wykorzystuje pełne łącze {link}.")
             } else {
@@ -290,11 +291,6 @@ pub fn verdict(t: &Record, max: Option<Speed>, l: Lang, pal: Palette) -> Verdict
                 l.t("Average.", "Przeciętny.")
             } else {
                 l.t("Slow.", "Wolny.")
-            },
-            if g == Grade::Average {
-                pal.ink
-            } else {
-                pal.warn
             },
             if pl {
                 format!("{name} wykorzystuje {part:.0}% łącza {link}.")
@@ -352,46 +348,32 @@ pub fn verdict(t: &Record, max: Option<Speed>, l: Lang, pal: Palette) -> Verdict
         word: word.into(),
         line,
         why,
-        color,
+        alone: r.profile != Profile::Capacity && r.grade(t.speed) != Grade::Unknown,
     }
 }
-/// "Fast. The drive uses its full link." Returns the next y.
+/// What the test means, as a sentence, and why. Returns the next y.
 pub fn headline(p: &Painter, r: Rect, y: f32, v: &Verdict, pal: Palette) -> f32 {
-    let w = text(p, pos2(r.left(), y + 28.), &v.word, 45., true, v.color);
-    let full = galley(p, &v.line, 19.5, true, pal.ink, 2000.).size().x;
-    if full > r.width() - w - 17. {
-        // Too long to stand beside the word.
-        let h = para(
-            p,
-            pos2(r.left(), y + 60.),
-            &v.line,
-            19.5,
-            true,
-            r.width(),
-            pal.ink,
-        );
-        let y = y + 66. + h;
-        return y + para(
-            p,
-            pos2(r.left(), y),
-            &v.why,
-            13.5,
-            false,
-            r.width().min(760.),
-            pal.sub,
-        );
-    }
-    cropped(
-        p,
-        pos2(r.left() + w + 17., y + 37.),
-        &v.line,
-        19.5,
-        r.width() - w - 17.,
-        true,
-        pal.ink,
-    );
-    let w = r.width().min(760.);
-    y + 62. + para(p, pos2(r.left(), y + 62.), &v.why, 13.5, false, w, pal.sub)
+    let say = if v.line.is_empty() || !v.alone {
+        format!("{} {}", v.word, v.line)
+    } else {
+        v.line.clone()
+    };
+    let size = if r.width() < 640. { 25. } else { 30. };
+    let mut job = text::LayoutJob::default();
+    let format = TextFormat {
+        font_id: font(size, true),
+        color: pal.ink,
+        extra_letter_spacing: size * -0.024,
+        line_height: Some(size * 1.18),
+        ..Default::default()
+    };
+    job.append(say.trim(), 0., format);
+    job.wrap.max_width = r.width().min(780.);
+    let g = p.layout_job(job);
+    let y = y + g.size().y + 10.;
+    p.galley(pos2(r.left(), y - g.size().y - 10.), g, pal.ink);
+    let w = r.width().min(680.);
+    y + para(p, pos2(r.left(), y), &v.why, 14., false, w, pal.sub)
 }
 impl App {
     pub fn bench_view(&mut self, ui: &mut Ui, r: Rect) {
@@ -406,11 +388,15 @@ impl App {
             self.bench.target = v.2.guid.clone()
         }
         let wide = r.width() > 1180.;
-        let left = rect(24., 0., if wide { 340. } else { 296. }, r.height() - 86.);
-        let gap = if wide { 106. } else { 76. };
+        let pane = Rect::from_min_max(
+            pos2(20., TOP),
+            pos2(20. + if wide { 356. } else { 308. }, r.bottom() - 20.),
+        );
+        self.sheet(ui, pane);
+        let left = pane.shrink2(vec2(16., 16.));
         let right = Rect::from_min_max(
-            pos2(left.right() + gap, 0.),
-            pos2(r.right() - if wide { 60. } else { 28. }, r.bottom()),
+            pos2(pane.right() + if wide { 72. } else { 60. }, 0.),
+            pos2(r.right() - if wide { 56. } else { 26. }, r.bottom()),
         );
         self.plot = None;
         self.bench_options(ui, left, &volumes);
@@ -423,19 +409,11 @@ impl App {
     fn bench_options(&mut self, ui: &mut Ui, r: Rect, volumes: &[(&Port, &Device, &Volume)]) {
         let (l, pal) = (self.lang, self.pal);
         let running = self.bench.active.is_some();
-        scroll(ui, "options", r, |ui, r| {
+        let start = r.bottom() - 48.;
+        let list = r.with_max_y(start - 14.);
+        scroll(ui, "options", list, |ui, r| {
             let p = ui.painter().clone();
-            let mut y = 119.;
-            y += r.top();
-            text(
-                &p,
-                pos2(r.left(), y),
-                l.t("Speed test", "Test prędkości"),
-                32.,
-                true,
-                pal.ink,
-            );
-            y += 37.;
+            let mut y = r.top() + 15.;
             let modes = [
                 (false, l.t("Drive", "Nośnik")),
                 (true, l.t("Compare cables", "Porównaj kable")),
@@ -452,16 +430,7 @@ impl App {
             if !running {
                 self.bench.cables = cables
             }
-            y += 36.;
-            text(
-                &p,
-                pos2(r.left(), y),
-                l.t("Drive", "Nośnik"),
-                12.,
-                true,
-                pal.sub,
-            );
-            y += 10.;
+            y += 30.;
             if volumes.is_empty() {
                 let s = l.t(
                     "Plug in a USB drive that shows up in your file manager.",
@@ -498,31 +467,34 @@ impl App {
                     );
                     (s, pal.sub)
                 };
-                let name = format!("{} · {}", d.id.name, v.drive);
+                let name = format!("{}  {}", d.id.name, v.drive);
                 let on = v.guid == self.bench.target;
-                let area = rect(r.left(), y, r.width() - 6., 53.);
-                if choice(ui, ("drive", &v.guid), area, on, [&name, &note], c, pal) && !running {
+                let area = rect(r.left(), y, r.width(), 58.);
+                let text = area.with_min_x(area.left() + 58.);
+                if choice(
+                    ui,
+                    ("drive", &v.guid),
+                    area,
+                    text,
+                    on,
+                    [&name, &note],
+                    c,
+                    pal,
+                ) && !running
+                {
                     self.bench.target = v.guid.clone();
                     self.bench.result = None;
                     self.bench.error = None;
                 }
-                y += 53.;
+                device(&p, d, area.left_center() + vec2(36., -1.), 58.);
+                y += 61.;
             }
             if self.bench.cables {
-                y += 30.;
+                y += 26.;
                 y = self.cable_options(ui, r, y);
                 return y - r.top();
             }
-            y += 32.;
-            text(
-                &p,
-                pos2(r.left(), y),
-                l.t("Test", "Rodzaj testu"),
-                12.,
-                true,
-                pal.sub,
-            );
-            y += 10.;
+            y += 18.;
             for (profile, note) in [
                 (
                     Profile::Quick,
@@ -561,20 +533,30 @@ impl App {
                     ),
                 ),
             ] {
-                let area = rect(r.left(), y, r.width() - 6., 53.);
+                let area = rect(r.left(), y, r.width(), 50.);
                 let on = self.bench.profile == profile;
                 let name = l.profile(profile);
-                if choice(ui, ("profile", name), area, on, [name, note], pal.sub, pal) && !running {
+                if choice(
+                    ui,
+                    ("profile", name),
+                    area,
+                    area,
+                    on,
+                    [name, note],
+                    pal.sub,
+                    pal,
+                ) && !running
+                {
                     self.bench.profile = profile;
                     self.bench.error = None;
                 }
-                y += 53.;
+                y += 52.;
             }
-            y += 20.;
+            y += 18.;
             draw(
                 &p,
                 Icon::Shield,
-                pos2(r.left() + 8., y + 10.),
+                pos2(r.left() + 20., y + 9.),
                 17.,
                 2.,
                 pal.ink,
@@ -585,16 +567,16 @@ impl App {
             );
             y += para(
                 &p,
-                pos2(r.left() + 26., y),
+                pos2(r.left() + 40., y),
                 s,
                 12.5,
                 false,
-                r.width() - 34.,
+                r.width() - 52.,
                 pal.sub,
             );
             y + 20. - r.top()
         });
-        let button = rect(r.left(), r.bottom() + 16., r.width(), 50.);
+        let button = rect(r.left(), start, r.width(), 48.);
         self.start_button(ui, button, volumes);
     }
     fn start_button(&mut self, ui: &mut Ui, r: Rect, volumes: &[(&Port, &Device, &Volume)]) {
@@ -697,7 +679,7 @@ impl App {
         let tall = r.height();
         scroll(ui, "result", r, |ui, r| {
             let p = ui.painter().clone();
-            let mut y = self.bench_error(&p, r, r.top() + 100.);
+            let mut y = self.bench_error(&p, r, r.top() + TOP + 8.);
             if let Some((t, _)) = &self.bench.active {
                 return self.bench_running(&p, r, y, tall, t.record.clone()) - r.top();
             }
@@ -716,20 +698,19 @@ impl App {
                         word: l.t("Ready.", "Gotowy.").into(),
                         line: d.id.name.clone(),
                         why: format!("{} {}", tip.title, tip.body),
-                        color: pal.ink,
+                        alone: false,
                     };
                     y = headline(&p, r, y, &v, pal) + 30.;
-                    let bar = rect(r.left(), y, r.width().min(430.), 30.);
-                    speed_bar(&p, bar, d.speed, d.max_speed, pal);
-                    y += 60.;
+                    let bar = rect(r.left(), y, r.width().min(480.), 44.);
+                    speed_cable(&p, bar, d.speed, d.max_speed, pal);
+                    y += 70.;
                 }
                 return y - r.top();
             };
             let device = selected.filter(|v| v.1.key() == t.device).map(|v| v.1);
-            let v = verdict(&t, device.map(|d| d.max_speed), l, pal);
-            y = headline(&p, r, y, &v, pal) + 24.;
-            metrics(&p, rect(r.left(), y, r.width(), 72.), &t.result, l, pal);
-            y += 104.;
+            let v = verdict(&t, device.map(|d| d.max_speed), l);
+            y = headline(&p, r, y, &v, pal) + 26.;
+            y = metrics(&p, r.with_min_y(y), &t.result, t.speed, l, pal) + 24.;
             if t.result.samples.len() > 3 {
                 text(
                     &p,
@@ -746,12 +727,12 @@ impl App {
                 );
                 right(&p, pos2(r.right(), y), &s, 12., false, pal.sub);
                 y += 28.;
-                let h = (tall - y + r.top() - 176.).clamp(200., 380.);
+                let h = (tall - y + r.top() - 176.).clamp(180., 380.);
                 let area = rect(r.left(), y, r.width(), h);
                 self.plot = Some(chart(&p, area, &t.result, t.speed, l, pal));
                 y += h + 30.;
             } else {
-                let s = format!("{} · {}", l.profile(t.result.profile), l.when(t.timestamp));
+                let s = format!("{}, {}", l.profile(t.result.profile), l.when(t.timestamp));
                 text(&p, pos2(r.left(), y), &s, 12.5, false, pal.sub);
                 y += 38.;
             }
@@ -814,7 +795,7 @@ impl App {
         text(
             p,
             pos2(r.left(), y),
-            &format!("{} · {line}", t.name),
+            &format!("{}. {line}", t.name),
             14.,
             false,
             pal.sub,
@@ -829,11 +810,9 @@ impl App {
             pal.ink,
         );
         y += 20.;
-        let bar = rect(r.left(), y, r.width(), 6.);
-        p.rect_filled(bar, 3, pal.line);
-        let part = Rect::from_min_size(bar.min, vec2(bar.width() * done, 6.));
-        p.rect_filled(part, 3, pal.speed(t.speed));
-        y += 44.;
+        let bar = rect(r.left(), y, r.width(), gauge(t.speed) + 4.);
+        vial(p, bar, done, pal.speed(t.speed), pal);
+        y += 56.;
         let h = (tall - y + r.top() - 60.).clamp(200., 460.);
         let report = Report {
             samples: self.bench.samples.clone(),
@@ -881,18 +860,17 @@ impl App {
                 true,
                 pal.ink,
             );
-            let bar = rect(x, y + 45., area.width(), 6.);
-            p.rect_filled(bar, 3, pal.line);
+            let thick = gauge(h.speed) + 4.;
+            let bar = rect(x, y + 52. - thick * 0.5, area.width(), thick);
             let part = (of(h, false) / top) as f32;
-            let fill = Rect::from_min_size(bar.min, vec2((bar.width() * part).max(6.), 6.));
-            p.rect_filled(fill, 3, pal.speed(h.speed));
+            vial(p, bar, part, pal.speed(h.speed), pal);
         }
         let note = l.t(
             "Read / write in MB/s, from your history",
             "Odczyt / zapis w MB/s, z historii testów",
         );
-        text(p, pos2(r.left(), y + 70.), note, 12., false, pal.sub);
-        y + 104.
+        text(p, pos2(r.left(), y + 76.), note, 12., false, pal.sub);
+        y + 108.
     }
     /// A lens on the curve: at a sudden slowdown, or wherever the pointer is.
     pub fn bench_glass(&mut self, ui: &mut Ui, r: Rect, busy: bool) {
@@ -966,7 +944,7 @@ impl App {
             level: 2,
             ..self.look(22., 26.)
         };
-        let blobs = [Blob::lens(c, radius), Blob::pane(tag, 18.)];
+        let blobs = [Blob::lens(c, radius), Blob::pane(tag, 10.)];
         pour(
             ui.painter(),
             self.engine.as_ref(),

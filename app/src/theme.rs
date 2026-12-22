@@ -14,7 +14,6 @@ pub const TEAL: Color32 = rgb(0x0E9F8E);
 pub struct Palette {
     pub dark: bool,
     pub paper: Color32,
-    pub dot: Color32,
     pub card: Color32,
     pub ink: Color32,
     pub sub: Color32,
@@ -33,15 +32,14 @@ impl Palette {
         if dark {
             Self {
                 dark,
-                paper: rgb(0x17191D),
-                dot: rgb(0x33373E),
+                paper: rgb(0x141A1E),
                 card: rgb(0x25282E),
                 ink: rgb(0xF4F3F0),
                 sub: rgb(0xB6BAC2),
                 faint: rgb(0x858B95),
                 line: Color32::from_white_alpha(30),
                 hover: Color32::from_white_alpha(20),
-                glass: rgb(0x2B2E35),
+                glass: rgb(0x293036),
                 brand: rgb(0x7F97FF),
                 good: rgb(0x55D98A),
                 warn: rgb(0xFF9D66),
@@ -50,15 +48,14 @@ impl Palette {
         } else {
             Self {
                 dark,
-                paper: rgb(0xEDEAE3),
-                dot: rgb(0xC6C2B8),
+                paper: rgb(0xE2E8EA),
                 card: Color32::WHITE,
                 ink: rgb(0x121417),
                 sub: rgb(0x3D424A),
                 faint: rgb(0x6A6F78),
                 line: Color32::from_black_alpha(26),
                 hover: Color32::from_black_alpha(13),
-                glass: rgb(0xF1EFEB),
+                glass: rgb(0xF1F4F5),
                 brand: rgb(0x1E3FD8),
                 good: rgb(0x15803D),
                 warn: rgb(0xB4410C),
@@ -101,6 +98,14 @@ impl Palette {
             c.lerp_to_gamma(Color32::WHITE, 0.22)
         } else {
             c
+        }
+    }
+    /// The chosen one of several options lies a little above the others.
+    pub fn raised(self) -> Color32 {
+        if self.dark {
+            Color32::from_white_alpha(44)
+        } else {
+            Color32::from_white_alpha(190)
         }
     }
     /// Fill of a dark button and its label.

@@ -1,5 +1,5 @@
 //! The right-hand pane: a device, a free socket, or the port assistant.
-use crate::{icons::*, theme::*, widgets::*, *};
+use crate::{art::*, icons::*, theme::*, widgets::*, *};
 use egui::*;
 use usb_core::{Device, Port};
 
@@ -8,20 +8,7 @@ impl App {
         let snap = self.snap.clone();
         let (l, pal) = (self.lang, self.pal);
         let port = snap.find(&self.select);
-        let caption = match port {
-            None => l.t("Port assistant", "Asystent portów"),
-            Some(p) if p.device.is_some() => l.t("Selected device", "Zaznaczone urządzenie"),
-            Some(_) => l.t("Free port", "Wolny port"),
-        };
-        text(
-            ui.painter(),
-            r.min + vec2(0., 11.),
-            caption,
-            12.,
-            true,
-            pal.good,
-        );
-        let x = rect(r.right() - 27., r.top() - 7., 36., 36.);
+        let x = rect(r.right() - 26., r.top() - 8., 36., 36.);
         if icon_button(ui, Icon::Close, x, l.t("Close", "Zamknij"), false, pal).clicked() {
             if port.is_none() {
                 self.map.quiet = true
@@ -29,12 +16,12 @@ impl App {
             self.select.clear();
             return;
         }
-        let body = Rect::from_min_max(r.min + vec2(0., 22.), r.max);
+        let body = r;
         match port {
             None => self.assistant(ui, body),
             Some(p) => match &p.device {
                 Some(d) if self.technical => self.technical(ui, body, p, d),
-                Some(d) => self.device(ui, body, p, d),
+                Some(d) => self.plugged(ui, body, p, d),
                 None => self.socket(ui, body, p),
             },
         }
@@ -69,11 +56,11 @@ impl App {
         );
         y + h + 22.
     }
-    fn device(&mut self, ui: &mut Ui, r: Rect, port: &Port, d: &Device) {
+    fn plugged(&mut self, ui: &mut Ui, r: Rect, port: &Port, d: &Device) {
         let (l, pal) = (self.lang, self.pal);
         let drive = !d.id.volumes.is_empty();
         let foot = r.bottom() - 8.;
-        let more = l.t("Technical ›", "Szczegóły ›");
+        let more = l.t("Technical details", "Szczegóły techniczne");
         if link_right(ui, "more", pos2(r.right(), foot), more, pal.ink).clicked() {
             self.technical = true
         }
@@ -99,7 +86,12 @@ impl App {
         scroll(ui, "device", area, |ui, r| {
             let p = ui.painter().clone();
             let place = self.whereabouts(port, d);
-            let mut y = self.heading(&p, r, r.top(), &d.id.name, &place) + 20.;
+            // Smaller where the pane is short, so that the facts stay in view.
+            let size = if area.height() < 640. { 104. } else { 150. };
+            let at = r.min + vec2(size * 0.45, size * 0.33);
+            device(&p, d, at, size);
+            let top = r.top() + size * 0.74;
+            let mut y = self.heading(&p, r, top, &d.id.name, &place) + 18.;
             let c = if good { pal.ink } else { pal.warn };
             y += para(&p, pos2(r.left(), y), &tip.title, 15., true, r.width(), c) + 2.;
             y += para(
@@ -124,23 +116,32 @@ impl App {
                 };
                 y += para(&p, pos2(r.left(), y), &s, 13., true, r.width(), pal.warn) + 6.;
             }
-            let bar = rect(r.left(), y + 9., r.width(), 30.);
-            speed_bar(&p, bar, d.speed, d.max_speed, pal);
-            y += 50.;
-            let mut rows = Vec::new();
+            let bar = rect(r.left(), y + 8., r.width(), 44.);
+            speed_cable(&p, bar, d.speed, d.max_speed, pal);
+            y += 70.;
+            let many = d.id.volumes.len() > 1;
             for v in &d.id.volumes {
-                let label = if v.label.is_empty() {
-                    v.drive.clone()
-                } else {
-                    v.label.clone()
-                };
-                if d.id.volumes.len() > 1 || !v.label.is_empty() {
-                    rows.push((l.t("Volume", "Wolumin"), label));
+                // How full the drive is.
+                let used = v.total.saturating_sub(v.free);
+                let part = used as f64 / v.total.max(1) as f64;
+                let area = rect(r.left(), y + 22., r.width(), 9.);
+                let mut name = format!("{} {}", l.size(v.free), l.t("free", "wolnego"));
+                if many || !v.label.is_empty() {
+                    let label = if v.label.is_empty() {
+                        &v.drive
+                    } else {
+                        &v.label
+                    };
+                    name = format!("{label}: {name}");
                 }
-                rows.push((l.t("Capacity", "Pojemność"), l.size(v.total)));
-                rows.push((l.t("Free", "Wolne"), l.size(v.free)));
-                rows.push((l.t("File system", "System plików"), v.fs.clone()));
+                let of = format!("{} {} {}", l.t("of", "z"), l.size(v.total), v.fs);
+                let w = right(&p, pos2(r.right(), y + 9.), &of, 13., false, pal.sub);
+                let room = r.width() - w - 10.;
+                cropped(&p, pos2(r.left(), y + 9.), &name, 13.5, room, true, pal.ink);
+                vial(&p, area, part as f32, pal.ink.gamma_multiply(0.75), pal);
+                y += 42.;
             }
+            let mut rows = Vec::new();
             if let Some(com) = d.serial_port() {
                 rows.push((l.t("Serial port", "Port szeregowy"), com.into()));
             }
@@ -158,13 +159,12 @@ impl App {
             } else if let Some(ma) = self.power(&port.key) {
                 rows.push((l.t("Power draw", "Pobór prądu"), format!("{ma} mA")));
             }
-            let n = rows.len();
-            for (i, (k, v)) in rows.iter().enumerate() {
-                y = row(&p, r, y, k, v, i + 1 == n, pal);
+            for (k, v) in &rows {
+                y = row(&p, r, y, k, v, pal);
             }
             let last = self.history.iter().find(|t| t.device == d.key());
             if let Some(t) = last {
-                y = self.last_test(&p, r, y + 12., t);
+                y = self.last_test(&p, r, y + 8., t);
             }
             y = self.name_port(ui, r, y + 8., port);
             y - r.top()
@@ -229,7 +229,10 @@ impl App {
         let (l, pal) = (self.lang, self.pal);
         let p = ui.painter().clone();
         let kind = if port.type_c { "USB-C" } else { "USB-A" };
-        let mut y = self.heading(&p, r, r.top(), &self.port_name(port), kind) + 18.;
+        let mut y = self.heading(&p, r, r.top(), &self.port_name(port), kind) + 22.;
+        let at = rect(r.left() + 1., y, 124., 54.);
+        socket(&p, at, Plugged::Nothing(port.usb3), port.type_c, pal);
+        y += 74.;
         let (title, body) = if let Some(e) = port.error {
             let s = l.t(
                 "The hub did not answer for this port.",
@@ -281,7 +284,7 @@ impl App {
             y += 10.;
             if let Some(n) = port.companion {
                 let k = l.t("Second half of the socket", "Druga połowa gniazda");
-                y = row(&p, r, y, k, &n.to_string(), false, pal);
+                y = row(&p, r, y, k, &n.to_string(), pal);
             }
             para(
                 &p,
@@ -297,7 +300,7 @@ impl App {
     fn technical(&mut self, ui: &mut Ui, r: Rect, port: &Port, d: &Device) {
         let (l, pal) = (self.lang, self.pal);
         let foot = r.bottom() - 8.;
-        let back = l.t("‹ Overview", "‹ Podsumowanie");
+        let back = l.t("Back", "Wróć");
         if link(ui, "back", pos2(r.left(), foot), back, pal.ink).clicked() {
             self.technical = false
         }
@@ -347,7 +350,7 @@ impl App {
                 ),
             ];
             for (k, v) in rows.iter().filter(|r| !r.1.is_empty()) {
-                y = row(&p, r, y, k, v, false, pal);
+                y = row(&p, r, y, k, v, pal);
             }
             let hex = |b: &[u8]| {
                 b.iter()

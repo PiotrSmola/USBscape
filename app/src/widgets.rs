@@ -97,11 +97,13 @@ pub fn toggle(ui: &mut Ui, pos: Pos2, on: &mut bool, name: &str, pal: Palette) -
     p.galley(pos + vec2(48., -g.size().y * 0.5), g, pal.ink);
     res.clicked()
 }
-/// Radio row with a caption and a divider, as in the test options.
+/// One of several options with a caption. The words may start further right.
+#[allow(clippy::too_many_arguments)]
 pub fn choice(
     ui: &Ui,
     id: impl std::hash::Hash,
     r: Rect,
+    label: Rect,
     on: bool,
     [name, note]: [&str; 2],
     note_color: Color32,
@@ -110,44 +112,17 @@ pub fn choice(
     let res = hit(ui, id, r, name);
     res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, name));
     let p = ui.painter();
-    if res.hovered() && !on {
-        p.rect_filled(r.expand2(vec2(8., 0.)), 8, pal.hover);
+    if on || res.hovered() {
+        let c = if on { pal.raised() } else { pal.hover };
+        p.rect_filled(r, 9, c);
     }
-    let c = pos2(r.left() + 8., r.top() + 18.);
-    if on {
-        p.circle(
-            c,
-            5.2,
-            Color32::TRANSPARENT,
-            Stroke::new(5.6_f32, pal.solid().0),
-        );
-        p.circle_filled(c, 2.9, pal.solid().1);
-    } else {
-        p.circle_stroke(c, 7.3, Stroke::new(1.2_f32, pal.faint));
-    }
-    let w = r.width() - 30.;
-    cropped(
-        p,
-        pos2(r.left() + 28., r.top() + 18.),
-        name,
-        14.,
-        w,
-        true,
-        pal.ink,
-    );
-    cropped(
-        p,
-        pos2(r.left() + 28., r.top() + 35.),
-        note,
-        12.,
-        w,
-        false,
-        note_color,
-    );
-    p.hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, pal.line));
+    let w = label.width() - 24.;
+    let at = label.left_center() + vec2(14., -8.5);
+    cropped(p, at, name, 14., w, true, pal.ink);
+    cropped(p, at + vec2(0., 18.), note, 12., w, false, note_color);
     res.clicked()
 }
-/// Words with an underline under the chosen one: "Simple / Expert".
+/// A few words to choose one from. The chosen one lies on a chip that slides.
 pub fn words<T: PartialEq + Copy>(
     ui: &Ui,
     id: &str,
@@ -156,57 +131,167 @@ pub fn words<T: PartialEq + Copy>(
     items: &[(T, &str)],
     pal: Palette,
 ) -> f32 {
-    let mut x = pos.x;
     let p = ui.painter();
-    for (i, (v, name)) in items.iter().enumerate() {
-        let on = v == value;
-        let g = galley(p, name, 13., on, if on { pal.ink } else { pal.sub }, 400.);
-        let r = Rect::from_min_size(pos2(x, pos.y - g.size().y * 0.5), g.size());
-        let res = hit(ui, (id, i), r.expand2(vec2(5., 8.)), name);
-        res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *name));
+    let bold = |s: &str| galley(p, s, 13., true, pal.ink, 400.).size().x + 22.;
+    let widths: Vec<f32> = items.iter().map(|i| bold(i.1)).collect();
+    let all = rect(pos.x, pos.y - 15., widths.iter().sum::<f32>() + 4., 30.);
+    p.rect_filled(all, 9, pal.hover);
+    let slot = p.add(Shape::Noop);
+    let mut x = pos.x + 2.;
+    for (i, ((v, name), w)) in items.iter().zip(&widths).enumerate() {
+        let r = rect(x, all.top() + 2., *w, 26.);
+        let res = hit(ui, (id, i), r, name);
         if res.clicked() {
             *value = *v
         }
-        if on || res.hovered() {
-            let c = if on { pal.ink } else { pal.faint };
-            p.hline(r.x_range(), r.bottom() + 3., Stroke::new(2.0_f32, c));
+        let on = v == value;
+        res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *name));
+        if on {
+            let key = Id::new(("chip", id));
+            let at = spring(ui.ctx(), key, x - pos.x, true, 520., 38.).0;
+            let wide = spring(ui.ctx(), key.with("w"), *w, true, 520., 38.).0;
+            let chip = rect(pos.x + at, r.top(), wide, 26.);
+            p.set(slot, Shape::rect_filled(chip, 7, pal.raised()));
         }
-        p.galley(r.min, g, pal.ink);
-        x = r.right() + 8.;
-        if i + 1 < items.len() {
-            x += text(p, pos2(x, pos.y), "/", 13., false, pal.faint) + 8.;
+        let c = if on || res.hovered() {
+            pal.ink
+        } else {
+            pal.sub
+        };
+        centered(p, r.center(), name, 13., on, c);
+        x += w;
+    }
+    all.right()
+}
+/// Label left, value right. Returns the next y.
+pub fn row(p: &Painter, r: Rect, y: f32, k: &str, v: &str, pal: Palette) -> f32 {
+    let w = right(p, pos2(r.right(), y + 14.), v, 13.5, false, pal.ink);
+    let room = r.width() - w - 12.;
+    cropped(p, pos2(r.left(), y + 14.), k, 13.5, room, false, pal.sub);
+    y + 28.
+}
+/// How thick a cable for this speed is drawn. The same everywhere in the window.
+pub fn gauge(s: Speed) -> f32 {
+    match s {
+        Speed::Unknown | Speed::Low | Speed::Full => 3.5,
+        Speed::High => 6.,
+        Speed::Super => 10.,
+        Speed::Plus => 14.,
+        Speed::Dual => 19.,
+    }
+}
+fn shell(pal: Palette) -> (Color32, Color32, Color32) {
+    if pal.dark {
+        (
+            Color32::from_white_alpha(26),
+            Color32::from_white_alpha(120),
+            Color32::from_white_alpha(46),
+        )
+    } else {
+        (
+            Color32::from_white_alpha(120),
+            Color32::from_white_alpha(235),
+            Color32::from_black_alpha(84),
+        )
+    }
+}
+/// A bent glass tube as wide as the device can go, filled as far as the link does.
+pub fn tube(p: &Painter, path: &[Pos2], wide: f32, core: f32, c: Color32, pal: Palette) {
+    let beside = |by: f32| -> Vec<Pos2> {
+        (0..path.len())
+            .map(|i| {
+                let a = path[i.saturating_sub(1)];
+                let b = path[(i + 1).min(path.len() - 1)];
+                path[i] + (b - a).normalized().rot90() * by
+            })
+            .collect()
+    };
+    let line = |by, w: f32, c| p.add(Shape::line(beside(by), Stroke::new(w, c)));
+    let (body, light, shade) = shell(pal);
+    line(0., wide, body);
+    if core > 0. {
+        line(0., core, c);
+        if core > 5. {
+            line(core * -0.24, core * 0.2, Color32::from_white_alpha(90));
         }
     }
-    x
+    line(wide * 0.5, 1., shade);
+    line(wide * -0.5, 1., light);
 }
-/// Label left, value right, hairline below. Returns the next y.
-pub fn row(p: &Painter, r: Rect, y: f32, k: &str, v: &str, last: bool, pal: Palette) -> f32 {
-    let w = right(p, pos2(r.right(), y + 17.), v, 13.5, false, pal.ink);
-    cropped(
-        p,
-        pos2(r.left(), y + 17.),
-        k,
-        13.5,
-        r.width() - w - 12.,
-        false,
-        pal.sub,
+/// A straight tube, filled from the left.
+pub fn vial(p: &Painter, r: Rect, part: f32, c: Color32, pal: Palette) {
+    let (body, light, shade) = shell(pal);
+    let round = r.height() * 0.5;
+    p.rect(
+        r,
+        round,
+        body,
+        Stroke::new(1.0_f32, shade),
+        StrokeKind::Inside,
     );
-    if !last {
-        p.hline(r.x_range(), y + 34.5, Stroke::new(1.0_f32, pal.line));
+    p.hline(
+        r.left() + round..=r.right() - round,
+        r.top() + 0.5,
+        Stroke::new(1.0_f32, light),
+    );
+    if part > 0. {
+        let inner = r.shrink(if r.height() > 8. { 2. } else { 1. });
+        let h = inner.height();
+        let w = (inner.width() * part.min(1.)).max(h);
+        let fill = Rect::from_min_size(inner.min, vec2(w, h));
+        p.rect_filled(fill, h * 0.5, c);
+        if h > 5. {
+            let shine = Rect::from_min_size(
+                fill.min + vec2(h * 0.4, h * 0.18),
+                vec2((w - h * 0.8).max(0.), h * 0.2),
+            );
+            p.rect_filled(shine, h * 0.1, Color32::from_white_alpha(90));
+        }
     }
-    y + 35.
 }
+/// A cable that gets thicker with every standard. Filled up to the link, empty
+/// up to what the device can do.
+pub fn speed_cable(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette) {
+    let w = r.width() / 5.;
+    for (i, (label, step)) in STEPS.into_iter().enumerate() {
+        let here = step == speed || speed == Speed::Low && i == 0;
+        let on = here || step < speed;
+        let c = pos2(r.left() + w * (i as f32 + 0.5), r.top() + 12.);
+        let h = gauge(step) + 4.;
+        let part = Rect::from_center_size(c, vec2(w - 3., h));
+        if on || step <= max {
+            let ink = if speed < max {
+                ORANGE
+            } else {
+                pal.speed(speed)
+            };
+            vial(p, part, f32::from(u8::from(on)), ink, pal)
+        } else {
+            let mark = Rect::from_center_size(c, vec2(w - 3., 2.));
+            p.rect_filled(mark, 1, pal.line);
+        }
+        let c = if here { pal.ink } else { pal.sub };
+        text(
+            p,
+            pos2(part.left() + 1., r.top() + 34.),
+            label,
+            11.,
+            here,
+            c,
+        );
+    }
+}
+const STEPS: [(&str, Speed); 5] = [
+    ("12M", Speed::Full),
+    ("480M", Speed::High),
+    ("5G", Speed::Super),
+    ("10G", Speed::Plus),
+    ("20G", Speed::Dual),
+];
 /// Five steps from 12 Mb/s to 20 Gb/s with the current one outlined.
 pub fn speed_bar(p: &Painter, r: Rect, speed: Speed, max: Speed, pal: Palette) {
-    let steps = [
-        ("12M", Speed::Full),
-        ("480M", Speed::High),
-        ("5G", Speed::Super),
-        ("10G", Speed::Plus),
-        ("20G", Speed::Dual),
-    ];
     let w = (r.width() + 3.) / 5.;
-    for (i, (label, step)) in steps.into_iter().enumerate() {
+    for (i, (label, step)) in STEPS.into_iter().enumerate() {
         let bar = rect(r.left() + w * i as f32, r.top(), w - 3., 8.);
         let here = step == speed || speed == Speed::Low && i == 0;
         let on = here || step < speed;

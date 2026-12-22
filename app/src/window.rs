@@ -8,6 +8,15 @@ const WHOLE: Rect = Rect {
     max: pos2(1., 1.),
 };
 
+/// Pages start below the navigation.
+pub const TOP: f32 = 88.;
+
+struct Nav {
+    pages: [(Page, &'static str, Rect); 4],
+    plug: Rect,
+    swing: f32,
+    end: f32,
+}
 impl App {
     /// 0 for solid panes, 1 for the clearest glass that text allows.
     fn clarity(&self) -> f32 {
@@ -139,12 +148,56 @@ impl App {
         } else {
             p.rect_filled(r, 0, self.pal.paper);
         }
-        for x in 0..(r.width() / 24.) as usize + 1 {
-            for y in 0..(r.height() / 24.) as usize + 1 {
-                let at = r.min + vec2(12. + x as f32 * 24., 12. + y as f32 * 24.);
-                p.circle_filled(at, 0.9, self.pal.dot);
+        // The navigation needs the same picture again.
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(Id::new("paper"), sheer));
+    }
+    /// The page fades out under the navigation. There is no bar.
+    fn fade(&self, ui: &Ui, r: Rect) {
+        let id = ui
+            .ctx()
+            .data(|d| d.get_temp::<Option<TextureId>>(Id::new("paper")));
+        let id = id.flatten();
+        let mut mesh = epaint::Mesh::with_texture(id.unwrap_or_default());
+        let c = if id.is_some() {
+            Color32::WHITE
+        } else {
+            self.pal.paper
+        };
+        let ends = [(0., 1.), (TOP - 16., 1.), (TOP - 2., 0.)];
+        for (y, alpha) in ends {
+            for x in [0., 1.] {
+                mesh.vertices.push(epaint::Vertex {
+                    pos: r.min + vec2(r.width() * x, y),
+                    uv: match id {
+                        Some(_) => pos2(x, y / r.height()),
+                        None => epaint::WHITE_UV,
+                    },
+                    color: c.gamma_multiply(alpha),
+                });
             }
         }
+        for i in [0, 2] {
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i + 1, i + 2, i + 3);
+        }
+        ui.painter().add(mesh);
+    }
+    /// A large pane that carries a page.
+    pub fn sheet(&mut self, ui: &Ui, r: Rect) {
+        self.capture(ui, 0, &[r]);
+        let look = Look {
+            level: 0,
+            ..self.look(18., 1.)
+        };
+        let blob = [Blob::pane(r, map::CORNER)];
+        pour(
+            ui.painter(),
+            self.engine.as_ref(),
+            self.finish(),
+            &blob,
+            &look,
+        );
     }
     pub fn window(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
@@ -160,29 +213,29 @@ impl App {
             under.visuals_mut().disabled_alpha = 1.;
             under.disable()
         }
-        let bar = rect(20., 16., (r.width() - 180.).clamp(700., 820.), 52.);
-        let mut regions = vec![bar];
-        let mut callouts = vec![];
+        let nav = self.nav(under, r);
+        let mut regions = vec![rect(0., 0., nav.end + 20., TOP)];
         match self.page {
             Page::Map => {
                 regions.extend(self.map_panes(r));
-                callouts = self.map_view(under, r, busy);
-                regions.extend(callouts.iter().map(|c| c.body.expand(14.)));
+                self.map_view(under, r, busy);
             }
             Page::Bench => self.bench_view(under, r),
             Page::History => self.history_view(under, r),
             Page::Settings => self.settings_view(under, r),
         }
+        self.fade(under, r);
+        self.rope(under, &nav);
         let notice = self.notice_rect(under, r);
         regions.extend(notice);
         self.capture(under, 1, &regions);
         match self.page {
-            Page::Map => self.map_glass(under, r, callouts, busy),
+            Page::Map => self.map_glass(under, r, busy),
             // The consent sheet needs the same scene as the lens on the chart.
             Page::Bench if !busy => self.bench_glass(under, r, busy),
             _ => {}
         }
-        self.toolbar(under, r, bar);
+        self.toolbar(under, r, &nav);
         if let Some(n) = notice {
             self.notice_view(under, n)
         }
@@ -192,7 +245,60 @@ impl App {
             self.consent(ui, r)
         }
     }
-    fn toolbar(&mut self, ui: &mut Ui, r: Rect, bar: Rect) {
+    /// Where the page names are, and where the plug is on its way.
+    fn nav(&self, ui: &Ui, r: Rect) -> Nav {
+        let (l, ctx) = (self.lang, ui.ctx());
+        let names = [
+            (Page::Map, l.t("Map", "Mapa")),
+            (Page::Bench, l.t("Speed test", "Test prędkości")),
+            (Page::History, l.t("History", "Historia")),
+            (Page::Settings, l.t("Settings", "Ustawienia")),
+        ];
+        let mut x = r.left() + if r.width() < 1100. { 172. } else { 206. };
+        let pages = names.map(|(page, name)| {
+            let w = galley(ui.painter(), name, 14.5, true, self.pal.ink, 300.);
+            let area = rect(x, 14., w.size().x + 28., 36.);
+            x = area.right() + 4.;
+            (page, name, area)
+        });
+        let on = pages
+            .iter()
+            .find(|p| p.0 == self.page)
+            .map_or(pages[0].2, |p| p.2);
+        let id = Id::new("tab");
+        let motion = self.motion();
+        let (at, v) = spring(ctx, id.with("x"), on.center().x, motion, 250., 21.);
+        let (w, _) = spring(ctx, id.with("w"), on.width(), motion, 330., 27.);
+        // On the way the plug is pulled out and the cable swings.
+        let pull = (v.abs() * 0.012).min(9.);
+        let plug = Rect::from_center_size(pos2(at, 32. + pull * 0.5), vec2(w - pull, 36. - pull));
+        Nav {
+            pages,
+            plug,
+            swing: (v * 0.05).clamp(-46., 46.),
+            end: x,
+        }
+    }
+    /// The cable from the logo to the current page.
+    fn rope(&self, ui: &Ui, nav: &Nav) {
+        let from = pos2(33., 44.);
+        let to = nav.plug.center_bottom() + vec2(0., 6.);
+        let deep = 84. - nav.swing.abs() * 0.2;
+        let path = epaint::CubicBezierShape::from_points_stroke(
+            [
+                from,
+                pos2(from.x + 2., deep),
+                pos2(to.x + nav.swing, deep),
+                to - vec2(0., 8.),
+            ],
+            false,
+            Color32::TRANSPARENT,
+            Stroke::NONE,
+        )
+        .flatten(Some(0.1));
+        tube(ui.painter(), &path, 8., 4.5, self.pal.brand, self.pal);
+    }
+    fn toolbar(&mut self, ui: &mut Ui, r: Rect, nav: &Nav) {
         let (l, pal, ctx) = (self.lang, self.pal, ui.ctx().clone());
         let p = ui.painter().clone();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -209,95 +315,40 @@ impl App {
                 ctx.send_viewport_cmd(Cmd::Maximized(!maximized))
             }
         }
-        self.pour(&p, &[Blob::pane(bar, 21.)], 17., 1.);
-        draw(
-            &p,
-            Icon::Logo,
-            pos2(bar.left() + 29., 42.),
-            23.,
-            2.,
-            pal.brand,
-        );
-        text(
-            &p,
-            pos2(bar.left() + 48., 42.),
-            "USBscape",
-            17.5,
-            true,
-            pal.ink,
-        );
-        p.vline(
-            bar.left() + 160.,
-            27.0..=57.,
-            Stroke::new(1.0_f32, pal.line),
-        );
-        let names = [
-            (Page::Map, l.t("Map", "Mapa")),
-            (Page::Bench, l.t("Speed test", "Test prędkości")),
-            (Page::History, l.t("History", "Historia")),
-            (Page::Settings, l.t("Settings", "Ustawienia")),
-        ];
-        let widths = names.map(|(_, s)| galley(&p, s, 13.5, true, pal.ink, 300.).size().x + 32.);
-        let mut x = bar.right() - 9. - widths.iter().sum::<f32>();
-        let search = Rect::from_min_max(pos2(bar.left() + 200., 26.), pos2(x - 14., 58.));
-        draw(
-            &p,
-            Icon::Search,
-            pos2(bar.left() + 185., 42.),
-            16.,
-            2.,
-            pal.sub,
-        );
-        let hint = l.t("Search devices, ports…", "Szukaj urządzenia, portu…");
-        let field = ui.put(
-            search,
-            TextEdit::singleline(&mut self.search)
-                .id(Id::new("search"))
-                .frame(false)
-                .vertical_align(Align::Center)
-                .desired_width(search.width())
-                .hint_text(RichText::new(hint).color(pal.faint)),
-        );
-        if ui.is_enabled() && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
-            field.request_focus()
-        }
-        if field.changed() && !matches!(self.page, Page::History | Page::Map) {
-            self.page = Page::Map
-        }
-        // The indicator is a drop that stretches while it travels.
-        let current = names.iter().position(|n| n.0 == self.page).unwrap_or(0);
-        let start = x + widths[..current].iter().sum::<f32>();
-        let id = Id::new("tab");
-        let motion = self.motion();
-        let (a, v) = spring(&ctx, id.with("x"), start, motion, 330., 25.);
-        let (w, _) = spring(&ctx, id.with("w"), widths[current], motion, 330., 27.);
-        let stretch = (v.abs() * 0.022).min(26.);
-        let drop = rect(
-            a - stretch * 0.5,
-            21. + stretch * 0.12,
-            w + stretch,
-            42. - stretch * 0.24,
-        );
+        draw(&p, Icon::Logo, pos2(33., 32.), 24., 2., pal.brand);
+        text(&p, pos2(53., 32.), "USBscape", 18.5, true, pal.ink);
+        // A plug: the housing around the word and the collar of its cable.
+        let collar =
+            Rect::from_center_size(nav.plug.center_bottom() + vec2(0., 3.), vec2(17., 14.));
+        let look = Look {
+            shadow: if pal.dark { 0.2 } else { 0.07 },
+            ..self.look(8., 9.)
+        };
         let look = Look {
             tint: if pal.dark {
-                pal.hover.lerp_to_gamma(pal.sub, 0.25)
+                pal.hover.lerp_to_gamma(pal.sub, 0.3)
             } else {
                 Color32::WHITE
             },
-            shadow: if pal.dark { 0.13 } else { 0.05 },
-            ..self.look(9., 1.)
+            ..look
         };
-        let blob = Blob::pane(drop, 16.).tint(if pal.dark { 1.5 } else { 3.2 });
-        pour(&p, self.engine.as_ref(), self.finish(), &[blob], &look);
-        for ((page, name), w) in names.into_iter().zip(widths) {
-            let area = rect(x, 21., w, 42.);
-            if hit(ui, ("tab", name), area, name).clicked() {
+        let much = if pal.dark { 1.5 } else { 2.2 };
+        let blobs = [
+            Blob::pane(nav.plug, 9.).tint(much),
+            Blob::pane(collar, 4.).tint(much),
+        ];
+        pour(&p, self.engine.as_ref(), self.finish(), &blobs, &look);
+        for (page, name, area) in nav.pages {
+            let res = hit(ui, ("tab", name), area, name);
+            if res.clicked() {
                 self.page = page
             }
             let on = page == self.page;
+            if res.hovered() && !on {
+                p.rect_filled(area, 9, pal.hover);
+            }
             let c = if on { pal.ink } else { pal.sub };
-            centered(&p, area.center(), name, 13.5, on, c);
-            x += w;
+            centered(&p, area.center(), name, 14.5, on, c);
         }
         let mut end = r.right() - 8.;
         if cfg!(windows) {
@@ -307,7 +358,7 @@ impl App {
                 (Icon::Minimize, l.t("Minimize", "Minimalizuj")),
             ];
             for (icon, name) in buttons {
-                let area = rect(end - 44., 20., 44., 40.);
+                let area = rect(end - 44., 12., 44., 40.);
                 let res = hit(ui, ("caption", name), area, name);
                 let mut c = pal.ink;
                 if res.hovered() {
@@ -338,27 +389,31 @@ impl App {
                 self.edges(ui, r)
             }
         }
-        if self.page == Page::Map {
-            let names = [
-                (false, l.t("Simple", "Prosty")),
-                (true, l.t("Expert", "Ekspert")),
-            ];
-            let wide = end - bar.right() > 170.;
-            let at = if wide {
-                pos2(bar.right() + 40., 42.)
-            } else {
-                pos2(26., 92.)
-            };
-            let before = self.settings.expert;
-            words(ui, "mode", at, &mut self.settings.expert, &names, pal);
-            if before != self.settings.expert {
-                self.map.fit = true;
-                self.technical = self.settings.expert;
-            }
+        let wide = (end - nav.end - 30.).clamp(120., 230.);
+        let well = rect(end - 12. - wide, 15., wide, 34.);
+        p.rect_filled(well, 9, pal.hover);
+        let glass = well.left_center() + vec2(18., 0.);
+        draw(&p, Icon::Search, glass, 15., 2., pal.sub);
+        let search = well.with_min_x(well.left() + 33.);
+        let hint = l.t("Search", "Szukaj");
+        let field = ui.put(
+            search,
+            TextEdit::singleline(&mut self.search)
+                .id(Id::new("search"))
+                .frame(false)
+                .vertical_align(Align::Center)
+                .desired_width(search.width())
+                .hint_text(RichText::new(hint).color(pal.faint)),
+        );
+        if ui.is_enabled() && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            field.request_focus()
+        }
+        if field.changed() && !matches!(self.page, Page::History | Page::Map) {
+            self.page = Page::Map
         }
         if self.demo && r.width() > 1240. {
             let s = l.t("Sample data", "Dane przykładowe");
-            right(&p, pos2(end - 16., 42.), s, 12., true, pal.warn);
+            right(&p, pos2(well.left() - 20., 32.), s, 12., true, pal.warn);
         }
     }
     /// Resize handles, because the window has no system frame.
@@ -441,7 +496,7 @@ impl App {
     fn notice_view(&mut self, ui: &mut Ui, n: Rect) {
         let pal = self.pal;
         let p = ui.painter().clone();
-        self.pour(&p, &[Blob::pane(n, 23.)], 12., 1.);
+        self.pour(&p, &[Blob::pane(n, map::CORNER)], 12., 1.);
         ui.interact(n, Id::new("notice"), Sense::click_and_drag());
         let Some(notice) = &self.notice else { return };
         let mut end = n.right() - 44.;
@@ -483,7 +538,7 @@ impl App {
             level: 2,
             ..self.look(22., 1.)
         };
-        let blobs = [Blob::pane(sheet, 34.)];
+        let blobs = [Blob::pane(sheet, 18.)];
         pour(&p, self.engine.as_ref(), self.finish(), &blobs, &look);
         let inner = sheet.shrink2(vec2(36., 32.));
         let title = l.t(
@@ -546,7 +601,7 @@ impl App {
             level: 2,
             ..self.look(22., 1.)
         };
-        let blob = Blob::pane(sheet, 32.).tint(2.);
+        let blob = Blob::pane(sheet, 18.).tint(2.);
         pour(&p, self.engine.as_ref(), self.finish(), &[blob], &look);
         let mut inner = sheet.shrink2(vec2(34., 30.));
         let title = if raw {
@@ -561,10 +616,10 @@ impl App {
             _ => l.size(c.bytes),
         };
         let line = format!(
-            "{} · {} · {} · {amount}",
+            "{} ({}), {}, {amount}",
             c.target.record.name,
             v.drive,
-            l.profile(profile)
+            l.profile(profile).to_lowercase()
         );
         cropped(
             &p,
