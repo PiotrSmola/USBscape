@@ -153,11 +153,11 @@ impl App {
                     .collect();
                 if !known.is_empty() {
                     let (used, of) = (known.iter().sum::<u32>(), l.t("of", "z"));
-                    let what = l.t("Power used by devices", "Prąd dla urządzeń");
+                    let what = l.t("Declared by devices", "Deklarują urządzenia");
                     rows.push((what, format!("{used} {of} {} mA", h.budget())));
                 }
             } else if let Some(ma) = self.power(&port.key) {
-                rows.push((l.t("Power draw", "Pobór prądu"), format!("{ma} mA")));
+                rows.push(l.current(d.kind(), ma));
             }
             for (k, v) in &rows {
                 y = row(&p, r, y, k, v, pal);
@@ -347,6 +347,12 @@ impl App {
                 (l.t("Manufacturer", "Producent"), facts.manufacturer.clone()),
                 (l.t("Product", "Produkt"), facts.product.clone()),
                 (l.t("Serial number", "Numer seryjny"), facts.serial.clone()),
+                (
+                    l.t("Declared current", "Deklarowany prąd"),
+                    facts
+                        .power_ma
+                        .map_or(String::new(), |ma| format!("{ma} mA")),
+                ),
                 (l.t("Service", "Usługa"), d.id.service.clone()),
                 (l.t("Driver", "Sterownik"), d.id.driver.clone()),
                 (

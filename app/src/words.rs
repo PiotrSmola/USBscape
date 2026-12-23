@@ -122,6 +122,17 @@ impl Lang {
             Kind::Other => self.t("device", "urządzenie"),
         }
     }
+    /// What to say about the current of a device. The number comes from its USB
+    /// description and nobody measures it. A phone charges with far more.
+    pub fn current(self, k: Kind, ma: u16) -> (&'static str, String) {
+        if k == Kind::Phone {
+            let unknown = self.t("not measured", "brak pomiaru");
+            return (self.t("Charging", "Ładowanie"), unknown.into());
+        }
+        let most = self.t("up to", "do");
+        let name = self.t("Declared draw", "Deklarowany pobór");
+        (name, format!("{most} {ma} mA"))
+    }
     pub fn failure(self, e: &Failure) -> &'static str {
         match e {
             Failure::Cancelled => self.t("Test cancelled.", "Test przerwany."),
@@ -457,6 +468,13 @@ mod tests {
             [say(12), say(22), say(0)],
             ["12 portów", "22 porty", "0 portów"]
         );
+    }
+    #[test]
+    fn declared_current_is_no_measurement() {
+        let (en, pl) = (Lang(false), Lang(true));
+        assert_eq!(en.current(Kind::Mouse, 100).1, "up to 100 mA");
+        assert_eq!(pl.current(Kind::Storage, 896).1, "do 896 mA");
+        assert!(!pl.current(Kind::Phone, 500).1.contains("500"));
     }
     #[test]
     fn sizes() {
