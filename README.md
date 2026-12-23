@@ -56,6 +56,8 @@ There is no public release yet. Test builds are attached to the workflow runs: o
 
 The builds are not signed, so SmartScreen or Gatekeeper may warn you. The Windows files come with `SHA256SUMS` to compare against. The Windows installer works for the current user and needs no administrator rights.
 
+The same installer also updates: it finds the installed version, closes the program if it runs, replaces it and keeps settings, port names and history. It asks before going back to an older version. [CHANGELOG.md](CHANGELOG.md) lists what each version brings.
+
 **No interesting devices at hand?** Start the demo. It uses sample data, touches no drive and saves nothing:
 
 ```powershell
@@ -141,7 +143,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
-Pushing a tag that matches the version in `Cargo.toml`, such as `v0.2.0`, builds every package and leaves a draft release to review.
+The version lives only in `Cargo.toml`. Raise it, and describe it in `CHANGELOG.md`, for every package that others get. `packaging/windows-cross.sh` builds the Windows installer on Linux.
+
+Pushing a tag that matches the version, such as `v0.2.0`, builds every package and leaves a draft release to review.
 
 ## Privacy
 
