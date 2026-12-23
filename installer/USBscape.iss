@@ -29,7 +29,7 @@ Source: "..\dist\USBscape.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\docs\*.png"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "..\dist\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{userprograms}\USBscape"; Filename: "{app}\USBscape.exe"
