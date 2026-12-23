@@ -400,11 +400,14 @@ impl Inventory {
             return id;
         }
         let mut work = vec![dev];
+        let mut inputs = Vec::new();
         let mut seen = HashSet::new();
         while let Some(node) = work.pop() {
             if !seen.insert(node) || seen.len() > 128 {
                 break;
             }
+            let compatible = property(node, DEVPKEY_Device_CompatibleIds);
+            inputs.extend(kind::input_code(&instance(node), &compatible));
             if let Some(&n) = self.disks.get(&node) {
                 id.disks.push(n);
                 id.volumes
@@ -435,6 +438,9 @@ impl Inventory {
                 }
             }
         }
+        // Child nodes come in any order, the interface numbers do not.
+        inputs.sort_unstable();
+        id.codes = inputs.into_iter().map(|(_, code)| code).collect();
         id
     }
     fn scan(&self, hub: &mut RawHub, depth: u8) -> Result<(), u32> {

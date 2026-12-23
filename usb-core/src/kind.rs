@@ -86,8 +86,7 @@ impl Device {
         .or_else(|| {
             let both = found.contains(&Kind::Mouse) && found.contains(&Kind::Keyboard);
             if both {
-                let keys = name.contains("keyboard") || name.contains("klawiatura");
-                Some(if keys { Kind::Keyboard } else { Kind::Mouse })
+                Some(self.input(&name))
             } else {
                 [Kind::Mouse, Kind::Keyboard, Kind::Serial]
                     .into_iter()
@@ -95,6 +94,26 @@ impl Device {
             }
         })
         .unwrap_or_default()
+    }
+    /// Keyboards with macros are a mouse as well, and mice with extra buttons
+    /// are a keyboard as well.
+    fn input(&self, name: &str) -> Kind {
+        let says = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        // HyperX calls its keyboards Alloy and leaves the word keyboard out.
+        if says(&["keyboard", "klawiatura", "alloy"]) {
+            return Kind::Keyboard;
+        }
+        // A receiver often lists the keyboard first even if it came with a mouse.
+        if says(&["mouse", "mysz", "receiver", "dongle"]) {
+            return Kind::Mouse;
+        }
+        // The first interface is what the BIOS uses, so it is the real purpose.
+        let first = self.id.codes.iter().find_map(|code| match code {
+            [3, _, 1] => Some(Kind::Keyboard),
+            [3, _, 2] => Some(Kind::Mouse),
+            _ => None,
+        });
+        first.unwrap_or(Kind::Mouse)
     }
     /// COM port or tty name, the thing people look for with a dev board.
     pub fn serial_port(&self) -> Option<&str> {
@@ -107,6 +126,25 @@ impl Device {
             Some(&s[at..end])
         })
     }
+}
+
+/// Place and codes of a keyboard or mouse interface, from the instance ID and
+/// the first compatible ID of its Windows device node. Other classes are left
+/// to the setup classes, which say more about them.
+#[cfg(any(windows, test))]
+pub(crate) fn input_code(instance: &str, compatible: &str) -> Option<(u8, [u8; 3])> {
+    fn hex(id: &str, key: &str) -> Option<u8> {
+        id.split(['\\', '&']).find_map(|part| {
+            let at = part.get(..key.len())?;
+            let value = part.get(key.len()..)?;
+            let same = at.eq_ignore_ascii_case(key);
+            same.then(|| u8::from_str_radix(value, 16).ok())?
+        })
+    }
+    let code = ["Class_", "SubClass_", "Prot_"].map(|key| hex(compatible, key));
+    let code = [code[0]?, code[1]?, code[2]?];
+    // A device with a single interface has no number in its ID.
+    (code[0] == 3).then(|| (hex(instance, "MI_").unwrap_or(0), code))
 }
 
 #[cfg(test)]
@@ -135,11 +173,35 @@ mod tests {
             &["Keyboard · HID", "Mouse · HID-compliant mouse"],
         );
         assert_eq!(kb.kind(), Kind::Keyboard);
+        // Reported by a user: a keyboard without the word in its name.
+        let both = ["Mouse · HID-compliant mouse", "Keyboard · HID"];
+        let named = device("HyperX Alloy Origins", &[], &both);
+        assert_eq!(named.kind(), Kind::Keyboard);
+        // The first interface decides for names that say nothing.
+        let (keys, mouse) = ([3, 1, 1], [3, 1, 2]);
+        let board = device("Huntsman Mini", &[[3, 0, 0], keys, mouse], &both);
+        assert_eq!(board.kind(), Kind::Keyboard);
+        let mice = device("G502 HERO", &[mouse, keys], &both);
+        assert_eq!(mice.kind(), Kind::Mouse);
+        assert_eq!(device("Model O", &[], &both).kind(), Kind::Mouse);
         let st = device("ST-Link", &[], &["Ports · USB Serial Device (COM5)"]);
         assert_eq!(st.kind(), Kind::Serial);
         assert_eq!(st.serial_port(), Some("COM5"));
         let acm = device("Board", &[[2, 2, 1]], &["ttyACM0"]);
         assert_eq!(acm.serial_port(), Some("ttyACM0"));
         assert_eq!(device("?", &[], &["x (COM"]).kind(), Kind::Other);
+    }
+    #[test]
+    fn windows_ids_give_interface_codes() {
+        let id = r"USB\VID_0951&PID_16E5&MI_02\7&1A2B3C4D&0&0002";
+        let first = r"USB\COMPAT_VID_0951&Class_03&SubClass_01&Prot_02";
+        assert_eq!(input_code(id, first), Some((2, [3, 1, 2])));
+        let single = r"USB\VID_046D&PID_C077\5&2E1B&0&3";
+        let plain = r"USB\Class_03&SubClass_01&Prot_02";
+        assert_eq!(input_code(single, plain), Some((0, [3, 1, 2])));
+        let whole = r"USB\DevClass_00&SubClass_00&Prot_00";
+        assert_eq!(input_code(single, whole), None);
+        assert_eq!(input_code(id, r"USB\Class_08&SubClass_06&Prot_50"), None);
+        assert_eq!(input_code("", "żółć&Class_ż"), None);
     }
 }
