@@ -42,6 +42,22 @@ pub fn controller(name: &str) -> (String, String) {
         .unwrap_or_else(|| "USB".into());
     (maker, version)
 }
+/// For systems that name a controller only by its class.
+fn chip_maker(vendor: u16) -> &'static str {
+    match vendor {
+        0x8086 => "Intel",
+        0x1022 | 0x1002 => "AMD",
+        0x1b21 => "ASMedia",
+        0x1912 => "Renesas",
+        0x1106 => "VIA",
+        0x1b73 => "Fresco",
+        0x1b6f => "Etron",
+        0x10de => "NVIDIA",
+        0x104c => "Texas Instruments",
+        0x17cb => "Qualcomm",
+        _ => "",
+    }
+}
 impl Lang {
     /// At most `digits` decimals, without trailing zeros.
     fn number(self, v: f64, digits: usize) -> String {
@@ -165,12 +181,25 @@ impl Lang {
 }
 impl App {
     fn port_word(&self, p: &Port, usb: &str, plain: &str) -> String {
-        let kind = if p.type_c { usb } else { plain };
+        let kind = match (p.usb4, p.type_c) {
+            (true, _) => usb.replace("USB-C", "USB4"),
+            (_, true) => usb.into(),
+            _ => plain.to_owned(),
+        };
         let mut s = format!("{kind} {}", p.number);
         if let Some(l) = self.labels.get(&p.key).filter(|l| !l.name.is_empty()) {
             s += &format!(", {}", l.name);
         }
         s
+    }
+    /// Whether to draw it as USB-C. Some boards do not report it, then the name
+    /// a person gave the port counts.
+    pub fn oval(&self, p: &Port) -> bool {
+        let named = |l: &storage::Label| {
+            let name = l.name.to_lowercase().replace(['-', ' '], "");
+            ["usbc", "typec", "typc"].iter().any(|w| name.contains(w))
+        };
+        p.type_c || self.labels.get(&p.key).is_some_and(named)
     }
     pub fn port_name(&self, p: &Port) -> String {
         self.port_word(p, "USB-C", "Port")
@@ -292,6 +321,21 @@ impl App {
                 },
             };
         }
+        if d.hub.is_some() && d.speed < d.max_speed {
+            let most = d.max_speed.label();
+            return Tip {
+                title: l.t("Fast enough.", "Wystarczająco szybki.").into(),
+                body: if l.0 {
+                    format!(
+                        "Łącze ma {speed}, a hub potrafi {most}. Nic, co jest do niego podłączone, nie potrzebuje więcej."
+                    )
+                } else {
+                    format!(
+                        "The link runs at {speed}, the hub can do {most}. Nothing plugged into it needs more."
+                    )
+                },
+            };
+        }
         Tip {
             title: l
                 .t("Runs at full speed.", "Działa z pełną prędkością.")
@@ -346,6 +390,13 @@ impl App {
                 .t(
                     "The port is fast enough, so suspect the cable or adapter.",
                     "Port jest dość szybki, więc podejrzany jest kabel lub przejściówka.",
+                )
+                .into(),
+            Advice::Unsure { .. } => self
+                .lang
+                .t(
+                    "Check the cable first, then try another port. This computer does not report whether this one is fast.",
+                    "Najpierw sprawdź kabel, potem inny port. Komputer nie podaje, czy ten jest szybki.",
                 )
                 .into(),
             Advice::NoFasterPort { .. } => self
@@ -424,11 +475,30 @@ impl App {
         if h.thunderbolt {
             return ("Thunderbolt".into(), h.name.clone());
         }
-        let (maker, version) = controller(&h.name);
-        let title = if maker.is_empty() {
-            format!("{} {}", l.t("Controller", "Kontroler"), index + 1)
+        let maker = |h: &Hub| {
+            let named = controller(&h.name).0;
+            let chip = h.chip.filter(|_| named.is_empty());
+            chip.map_or(named, |(vendor, _)| chip_maker(vendor).into())
+        };
+        let word = l.t("Controller", "Kontroler");
+        let own = maker(h);
+        // Which one of several from the same maker.
+        let roots = self.snap.roots.iter().enumerate();
+        let same: Vec<_> = roots
+            .filter(|(_, r)| !r.thunderbolt && maker(r) == own)
+            .map(|(i, _)| i)
+            .collect();
+        let title = if own.is_empty() {
+            format!("{word} {}", index + 1)
+        } else if same.len() > 1 {
+            let n = same.iter().take_while(|i| **i < index).count() + 1;
+            format!("{word} {own} {n}")
         } else {
-            format!("{} {maker}", l.t("Controller", "Kontroler"))
+            format!("{word} {own}")
+        };
+        let version = match h.chip {
+            Some(c) if usb_core::usb4_chip(c) => "USB4".into(),
+            _ => controller(&h.name).1,
         };
         let ports = l.plural(
             h.ports.len(),

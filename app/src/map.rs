@@ -59,6 +59,10 @@ struct Rules<'a> {
     expert: bool,
     targets: HashSet<&'a str>,
 }
+/// Whether two free sockets can share a row.
+fn alike(a: &Port, b: &Port) -> bool {
+    (a.type_c, a.usb3, a.usb4) == (b.type_c, b.usb3, b.usb4)
+}
 impl Rules<'_> {
     fn hidden(&self, p: &Port) -> bool {
         let free = p.device.is_none() && p.error.is_none();
@@ -77,7 +81,7 @@ impl Rules<'_> {
                 && !self.expert
                 && !self.targets.contains(p.key.as_str());
             match out.last_mut() {
-                Some(last) if run && plain && last[0].type_c == p.type_c => last.push(p),
+                Some(last) if run && plain && alike(last[0], p) => last.push(p),
                 _ => out.push(vec![p]),
             }
             run = plain;
@@ -608,10 +612,10 @@ impl App {
                 let name = match row.ports.len() {
                     1 => self.port_name(port),
                     n => {
-                        let kind = if port.type_c {
-                            "USB-C"
-                        } else {
-                            l.t("Ports", "Porty")
+                        let kind = match (port.usb4, port.type_c) {
+                            (true, _) => "USB4",
+                            (_, true) => "USB-C",
+                            _ => l.t("Ports", "Porty"),
                         };
                         format!("{kind} {}–{}", port.number, row.ports[n - 1].number)
                     }
@@ -632,7 +636,7 @@ impl App {
                 } else {
                     Plugged::Plug(color(port))
                 };
-                socket(&q, zoomed(socket_at), plugged, port.type_c, pal);
+                socket(&q, zoomed(socket_at), plugged, self.oval(port), pal);
                 let (number, label) = name.split_once(", ").unwrap_or((&name, ""));
                 let state = if port.error.is_some() {
                     l.t("no access", "brak dostępu")

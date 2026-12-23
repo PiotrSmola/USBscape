@@ -117,7 +117,8 @@ impl App {
                 y += para(&p, pos2(r.left(), y), &s, 13., true, r.width(), pal.warn) + 6.;
             }
             let bar = rect(r.left(), y + 8., r.width(), 44.);
-            speed_cable(&p, bar, d.speed, d.max_speed, pal);
+            let most = if d.limited() { d.max_speed } else { d.speed };
+            speed_cable(&p, bar, d.speed, most, pal);
             y += 70.;
             let many = d.id.volumes.len() > 1;
             for v in &d.id.volumes {
@@ -228,10 +229,10 @@ impl App {
     fn socket(&mut self, ui: &mut Ui, r: Rect, port: &Port) {
         let (l, pal) = (self.lang, self.pal);
         let p = ui.painter().clone();
-        let kind = if port.type_c { "USB-C" } else { "USB-A" };
+        let kind = if self.oval(port) { "USB-C" } else { "USB-A" };
         let mut y = self.heading(&p, r, r.top(), &self.port_name(port), kind) + 22.;
         let at = rect(r.left() + 1., y, 124., 54.);
-        socket(&p, at, Plugged::Nothing(port.usb3), port.type_c, pal);
+        socket(&p, at, Plugged::Nothing(port.usb3), self.oval(port), pal);
         y += 74.;
         let (title, body) = if let Some(e) = port.error {
             let s = l.t(
@@ -242,9 +243,13 @@ impl App {
                 l.t("No access.", "Brak dostępu.").to_owned(),
                 format!("{s} ({e})"),
             )
-        } else if port.hub_path.starts_with("thunderbolt/") {
+        } else if port.usb4 || port.hub_path.starts_with("thunderbolt/") {
             (
-                l.t("Thunderbolt port.", "Port Thunderbolt.").into(),
+                if port.usb4 {
+                    l.t("USB4 port.", "Port USB4.").into()
+                } else {
+                    l.t("Thunderbolt port.", "Port Thunderbolt.").into()
+                },
                 l.t(
                     "For docks, monitors and the fastest drives. Takes USB devices as well.",
                     "Dla stacji dokujących, monitorów i najszybszych dysków. Przyjmie też zwykłe USB.",
@@ -257,6 +262,15 @@ impl App {
                 l.t(
                     "Supports USB 3. A good place for drives and capture cards.",
                     "Obsługuje USB 3. Dobre miejsce dla dysków i kart przechwytywania.",
+                )
+                .into(),
+            )
+        } else if port.unpaired {
+            (
+                l.t("Speed not known.", "Nieznana prędkość.").into(),
+                l.t(
+                    "A USB 2 port, or the slow half of a fast one. This computer does not report which.",
+                    "To port USB 2 albo wolniejsza połowa szybkiego gniazda. Komputer tego nie podaje.",
                 )
                 .into(),
             )

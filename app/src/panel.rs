@@ -296,7 +296,7 @@ impl App {
             let x = r.left() + depth as f32 * 22.;
             let mid = area.center().y;
             let at = rect(x, mid - 7., 31., 14.);
-            socket(p, at, Plugged::Plug(c), port.type_c, pal);
+            socket(p, at, Plugged::Plug(c), self.oval(port), pal);
             let ink = if bad { pal.warn } else { pal.ink };
             let bold = on || bad;
             let speed = match on {

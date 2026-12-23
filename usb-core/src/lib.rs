@@ -118,8 +118,17 @@ impl Device {
     pub fn key(&self) -> String {
         format!("{}:{}", self.hardware_id(), self.id.instance)
     }
+    /// Slower than it could be, and somebody would notice. A hub needs no faster
+    /// link than the devices on it.
     pub fn limited(&self) -> bool {
-        self.speed != Speed::Unknown && self.speed < self.max_speed
+        self.speed != Speed::Unknown && self.wants(self.speed)
+    }
+    fn wants(&self, link: Speed) -> bool {
+        let inner = |h: &Hub| {
+            let mut devices = h.ports.iter().filter_map(|p| p.device.as_ref());
+            devices.any(|d| d.wants(link))
+        };
+        self.max_speed > link && self.hub.as_ref().is_none_or(inner)
     }
     pub fn failed(&self) -> bool {
         self.id.problem != 0 || self.status > 1
@@ -140,6 +149,12 @@ pub struct Port {
     pub internal: bool,
     pub type_c: bool,
     pub usb3: bool,
+    /// Carries USB4 as well, known from the controller chip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usb4: bool,
+    /// May be the slow half of a fast socket. The firmware did not say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpaired: bool,
     pub hub_path: String,
     pub error: Option<u32>,
     pub device: Option<Device>,
@@ -165,6 +180,27 @@ pub struct Hub {
     /// Sockets seen as Thunderbolt or USB4, which carry more than USB.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub thunderbolt: bool,
+    /// PCI vendor and device of a controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip: Option<(u16, u16)>,
+}
+/// USB controllers inside chips made only for USB4 sockets: ASMedia ASM4242,
+/// Intel Maple Ridge and Barlow Ridge. Processors with USB4 are left out, since
+/// a board does not have to wire it to every socket.
+pub fn usb4_chip(chip: (u16, u16)) -> bool {
+    matches!(
+        chip,
+        (0x1b21, 0x2426) | (0x8086, 0x1135 | 0x1138 | 0x5782 | 0x5785)
+    )
+}
+/// Vendor and device from `PCI\VEN_1B21&DEV_2426&SUBSYS_…`.
+fn pci_chip(instance: &str) -> Option<(u16, u16)> {
+    let id = instance.to_ascii_uppercase();
+    let hex = |key: &str| {
+        let at = id.find(key)? + key.len();
+        u16::from_str_radix(id.get(at..at + 4)?, 16).ok()
+    };
+    Some((hex("VEN_")?, hex("DEV_")?))
 }
 impl Hub {
     pub fn budget(&self) -> u32 {
@@ -268,6 +304,9 @@ pub struct RawHub {
     pub name: String,
     pub path: String,
     pub location: String,
+    /// Device instance of a controller, empty for hubs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instance: String,
     pub info: Vec<u8>,
     pub extended: Vec<u8>,
     pub ports: Vec<RawPort>,
@@ -461,7 +500,7 @@ impl RawPort {
             usb3: usb3 || dword(&self.v2, 8).unwrap_or_default() & 4 != 0,
             hub_path: hub.path.clone(),
             error: self.error,
-            device: None,
+            ..Default::default()
         };
         let Some(code) = dword(d, 31) else {
             port.error.get_or_insert(13);
@@ -515,6 +554,7 @@ impl RawHub {
             error: self.error,
             bus_powered: self.info.get(75) == Some(&1),
             usb3: dword(&self.extended, 0) == Some(3),
+            chip: pci_chip(&self.instance),
             ..Default::default()
         };
         let mut seen = HashSet::new();
@@ -544,6 +584,13 @@ impl RawHub {
             }
         }
         hub.usb3 |= hub.ports.iter().any(|p| p.usb3);
+        let usb4 = hub.chip.is_some_and(usb4_chip);
+        let alone = |p: &Port| p.companion.is_none() && !p.internal;
+        let half = hub.ports.iter().any(|p| p.usb3 && alone(p));
+        for p in &mut hub.ports {
+            p.usb4 = usb4 && p.type_c;
+            p.unpaired = half && !p.usb3 && alone(p);
+        }
         hub
     }
 }
@@ -711,6 +758,38 @@ mod tests {
         );
         // Two ordinary devices cannot share a socket.
         assert!(join(port("a", 1, dev(1)), port("b", 2, dev(2))).is_err());
+    }
+    #[test]
+    fn chips_and_sockets_nobody_paired() {
+        let id = r"PCI\VEN_1B21&DEV_2426&SUBSYS_7E12&REV_01\4&1";
+        assert_eq!(pci_chip(id), Some((0x1b21, 0x2426)));
+        assert_eq!(pci_chip(r"ROOT\USB"), None);
+        let port = |number, usb3: bool, props: u8| RawPort {
+            number,
+            connection: vec![0; 35],
+            v2: vec![0, 0, 0, 0, 0, 0, 0, 0, if usb3 { 4 } else { 3 }, 0, 0, 0],
+            connector: vec![0, 0, 0, 0, 0, 0, 0, 0, props, 0, 0, 0, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let decode = |instance: &str, ports| {
+            let raw = RawHub {
+                instance: instance.into(),
+                ports,
+                ..Default::default()
+            };
+            raw.decode().ports
+        };
+        // Bit 0: a person can reach it, bit 3: USB-C.
+        let p = decode(id, vec![port(1, true, 9), port(2, true, 1)]);
+        assert_eq!((p[0].usb4, p[1].usb4), (true, false));
+        let p = decode("", vec![port(1, true, 9), port(6, false, 1)]);
+        assert_eq!(
+            (p[0].usb4, p[0].unpaired, p[1].unpaired),
+            (false, false, true)
+        );
+        // Nothing fast is left over, so the slow one is really slow.
+        let p = decode("", vec![port(1, true, 0), port(6, false, 1)]);
+        assert!(!p[1].unpaired);
     }
     #[test]
     fn companion_stable_across_speed_and_replay() {

@@ -10,7 +10,12 @@ const HELP: &str = "usbscape-cli [tree | drives | advice | json] [--replay FILE]
   json     raw capture, the same format as USBscape --record";
 
 fn socket(p: &Port) -> String {
-    format!("Port {}{}", p.number, if p.type_c { " USB-C" } else { "" })
+    let kind = match (p.usb4, p.type_c) {
+        (true, _) => " USB4",
+        (_, true) => " USB-C",
+        _ => "",
+    };
+    format!("Port {}{kind}", p.number)
 }
 fn tree(out: &mut impl Write, hub: &Hub, indent: usize) -> io::Result<()> {
     for p in &hub.ports {
@@ -74,6 +79,9 @@ fn advice(out: &mut impl Write, s: &Snapshot) -> io::Result<()> {
             }
             Advice::Cable { .. } => {
                 writeln!(out, "{who}: the port is fast enough, try another cable")
+            }
+            Advice::Unsure { .. } => {
+                writeln!(out, "{who}: try another cable first, then another port")
             }
             Advice::NoFasterPort { .. } => writeln!(out, "{who}: no faster free port found"),
             Advice::Power {

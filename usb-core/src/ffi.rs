@@ -532,8 +532,12 @@ pub fn capture() -> Capture {
         if location.is_empty() {
             location = instance(dev)
         }
+        // The bus knows a controller only by its class. Maker and version are in
+        // the friendly name.
+        let name = property(dev, DEVPKEY_Device_FriendlyName);
         let mut root = RawHub {
-            name: friendly(dev),
+            name: if name.is_empty() { friendly(dev) } else { name },
+            instance: instance(dev),
             location: format!("{location}#USBROOT(0)"),
             ..Default::default()
         };
