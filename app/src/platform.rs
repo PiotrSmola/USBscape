@@ -19,6 +19,10 @@ mod desktop {
     pub fn prepare() {}
     pub fn stop() {}
     pub fn close() {}
+    pub fn covered() -> bool {
+        false
+    }
+    pub fn uncover() {}
     pub fn live(_: bool, _: bool, _: &Mail) {}
     pub fn latest() -> Option<crate::glass::Shot> {
         None

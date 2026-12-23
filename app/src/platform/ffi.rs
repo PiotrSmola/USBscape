@@ -569,6 +569,38 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
 }
 static TOAST: AtomicBool = AtomicBool::new(false);
+/// Whether the current window is still kept from the eyes, see `cover`.
+static COVERED: AtomicBool = AtomicBool::new(false);
+fn cloak(hwnd: HWND, on: bool) {
+    let on = i32::from(on);
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as _, (&raw const on).cast(), 4);
+    }
+}
+/// The window library shows a window after drawing it once, but the system may
+/// drop a picture that was drawn while the window was hidden. It would then
+/// appear empty for a moment. A cloaked window counts as shown and is composed
+/// like any other, only nobody sees it.
+fn cover(hwnd: HWND) {
+    COVERED.store(true, Relaxed);
+    cloak(hwnd, true);
+    // Whatever goes wrong with drawing, the window must not stay out of sight.
+    let view = hwnd as isize;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        if VIEW.load(Relaxed) == view {
+            uncover()
+        }
+    });
+}
+pub fn covered() -> bool {
+    COVERED.load(Relaxed)
+}
+pub fn uncover() {
+    if COVERED.swap(false, Relaxed) {
+        cloak(VIEW.load(Relaxed) as HWND, false)
+    }
+}
 pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
     let Ok(handle) = cc.window_handle() else {
         return;
@@ -578,6 +610,7 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
     };
     let hwnd = win.hwnd.get() as HWND;
     VIEW.store(win.hwnd.get(), Relaxed);
+    cover(hwnd);
     unsafe {
         let flyout = surface != crate::Surface::Window;
         let corner = if flyout {
@@ -620,6 +653,7 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
 /// event loop running nobody would read that queue.
 pub fn close() {
     WATCH.fetch_add(1, Relaxed);
+    COVERED.store(false, Relaxed);
     latest();
     let hwnd = VIEW.swap(0, Relaxed) as HWND;
     unsafe {

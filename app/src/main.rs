@@ -912,6 +912,15 @@ impl App {
         }
     }
     fn frame(&mut self, ctx: &Context) {
+        if platform::covered() {
+            // The first picture was drawn while the window was hidden, and two
+            // more can still wait for the screen.
+            if ctx.cumulative_frame_nr() >= 4 {
+                platform::uncover()
+            } else {
+                ctx.request_repaint()
+            }
+        }
         while let Ok(m) = self.inbox.try_recv() {
             self.receive(m)
         }
