@@ -339,6 +339,7 @@ impl App {
         let (l, pal, snap) = (self.lang, self.pal, self.snap.clone());
         let ctx = ui.ctx().clone();
         let p = ui.painter().with_clip_rect(r);
+        self.map.mark = None;
         if snap.roots.is_empty() {
             let (title, body) = if snap.generation == 0 {
                 (l.t("Looking for USB devices…", "Szukam urządzeń USB…"), "")
@@ -371,6 +372,7 @@ impl App {
         let origin = r.min + self.map.pan;
         let at = |v: Pos2| origin + v.to_vec2() * z;
         let zoomed = |v: Rect| Rect::from_min_max(at(v.min), at(v.max));
+        self.map.mark = plan.find(&self.select).map(zoomed);
         let size = |s: f32| (s * z * 2.).round() * 0.5;
         let motion = self.motion();
         // Everything glides to a new place when something above it appears.

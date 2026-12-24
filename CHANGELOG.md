@@ -2,6 +2,17 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
+## 0.3.0
+
+**New**
+
+- A tour of the window on the first start. A cable runs from each explanation to the place it is about. Start it again in Settings.
+- After an update the program shows what changed since the version you had, once, and points at the new places. The list stays in Settings.
+
+**Fixed**
+
+- The window can be moved, resized, minimised and closed while a question is open.
+
 ## 0.2.0
 
 **New**

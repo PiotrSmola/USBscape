@@ -24,6 +24,7 @@ It is a native Rust application. No WebView, no custom driver, no account, no te
 - **Safe eject** – if a drive is busy, it names the programs that hold its files.
 - **Thunderbolt and USB4** – docks and links up to 80 Gb/s on the same map.
 - **Tray panel** – everything important one click away, or with **Win+Shift+U**. Notifications tell you when a device connects too slowly.
+- **Tour and news** – the first start leads through the window, and after an update a short list shows what changed.
 - **Live glass** – on Windows the desktop shines through the panes and bends at their edges. You choose how clear they are, down to solid.
 
 <p align="center">
@@ -121,7 +122,7 @@ That machine has no graphics card, so moving glass is drawn by the processor the
 
 ## What has been tested
 
-- **Automated** – 57 unit and UI tests. The UI tests find controls by the names that screen readers get and click them, in both languages. CI builds and tests on Windows, Linux and macOS.
+- **Automated** – 63 unit and UI tests. The UI tests find controls by the names that screen readers get and click them, in both languages. CI builds and tests on Windows, Linux and macOS.
 - **On a Windows runner** – a script clicks through the finished app, takes screenshots, and installs and removes the installer.
 - **Not yet** – a systematic check with real USB devices, a Thunderbolt or USB4 dock, an ordinary graphics card and display scaling of 125–200%. These are the parts most likely to need fixes.
 

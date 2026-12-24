@@ -156,6 +156,17 @@ impl App {
                 r.right() - x,
                 pal.sub,
             );
+            let at = line(&mut y, l.t("Help", "Pomoc"));
+            let s = l.t("Start the tour", "Włącz samouczek");
+            let res = link(ui, "tour", at, s, pal.brand);
+            if res.clicked() {
+                self.start_tour()
+            }
+            let at = pos2(res.rect.right() + 18., at.y);
+            let s = l.t("What's new", "Co nowego");
+            if link(ui, "news", at, s, pal.brand).clicked() {
+                self.all_news()
+            }
             let at = line(&mut y, l.t("Program", "Program"));
             let s = format!("USBscape {}", env!("CARGO_PKG_VERSION"));
             let w = text(&p, at, &s, 13.5, false, pal.ink);

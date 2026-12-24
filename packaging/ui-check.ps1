@@ -176,7 +176,23 @@ $p = Launch "--demo --pl --tray --welcome --effects glass"
 Start-Sleep 2
 Shot "8-welcome"
 Click $p "Gotowe"
-[void](Find $p "Historia")
+# Then the tour goes through the pages. Seven steps with the tray.
+foreach ($i in 1..6) {
+  Shot "8-tour-$i"
+  Click $p "Dalej"
+}
+Shot "8-tour-7"
+Click $p "Gotowe"
+Click $p "Historia"
+taskkill /F /PID $p.Id | Out-Host
+
+# After an update there is a list of changes instead.
+$p = Launch "--demo --pl --tray --news --effects glass"
+[void](Find $p "Rozumiem")
+Start-Sleep 2
+Shot "8-news"
+Click $p "Zamknij"
+Until "window closes over the news" 10 { -not (Windows $p) } | Out-Null
 taskkill /F /PID $p.Id | Out-Host
 
 # 4. The notification closes by itself.

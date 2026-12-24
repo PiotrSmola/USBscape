@@ -42,6 +42,10 @@ pub struct Settings {
     pub clarity: u8,
     /// The user has chosen the clarity at the first start.
     pub welcomed: bool,
+    /// The tour was seen or skipped.
+    pub toured: bool,
+    /// The version whose changes the user knows.
+    pub seen: String,
     pub expert: bool,
     pub notifications: bool,
     pub prompt: bool,
@@ -57,6 +61,8 @@ impl Default for Settings {
             quality: Quality::Auto,
             clarity: 70,
             welcomed: false,
+            toured: false,
+            seen: String::new(),
             expert: false,
             notifications: true,
             prompt: false,

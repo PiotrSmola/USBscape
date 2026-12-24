@@ -15,6 +15,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod tour;
 mod widgets;
 mod window;
 mod words;
@@ -99,6 +100,8 @@ struct MapState {
     fresh: HashSet<String>,
     ghosts: Vec<(Pos2, String, Instant)>,
     seen: HashMap<String, (Pos2, String)>,
+    /// Where the chosen port and its device are in the window.
+    mark: Option<Rect>,
 }
 impl Default for MapState {
     fn default() -> Self {
@@ -119,6 +122,7 @@ impl Default for MapState {
             fresh: HashSet::new(),
             ghosts: vec![],
             seen: HashMap::new(),
+            mark: None,
         }
     }
 }
@@ -228,6 +232,9 @@ struct App {
     toast: Option<Toast>,
     plot: Option<bench::Plot>,
     recent: String,
+    tour: Option<tour::Tour>,
+    /// Changes since this version are on show.
+    news: Option<String>,
 }
 impl App {
     fn new(
@@ -289,7 +296,16 @@ impl App {
             toast: None,
             plot: None,
             recent: String::new(),
+            tour: None,
+            news: None,
         };
+        // Without glass there was no first question to answer, but there is data.
+        let used = app.settings.welcomed
+            || !app.log.is_empty()
+            || !app.history.is_empty()
+            || !app.labels.is_empty();
+        tour::recall(&mut app.settings, used);
+        app.saved = app.settings.clone();
         if app.store.is_none() && !cfg!(test) {
             app.say(lang.t(
                 "Local storage is unavailable. Changes last until you close the app.",
@@ -878,6 +894,11 @@ impl App {
         }
     }
     fn detach(&mut self) {
+        // The settings start the tour again, so closing the window is an answer.
+        if self.guided() {
+            self.end_tour();
+            self.commit()
+        }
         if let Ok(mut w) = self.mail.window.lock() {
             *w = None
         }
@@ -1008,6 +1029,8 @@ impl App {
             self.bench.consent = None
         } else if self.greeting() {
             self.settings.welcomed = true
+        } else if self.guided() {
+            self.end_tour()
         } else if self.surface != Some(Surface::Window) {
             self.want = None
         } else if self.map.lens || self.map.filters {
@@ -1170,7 +1193,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.replay = replay.is_some();
     app.demo = demo;
     if app.replay {
-        app.notice = None
+        app.notice = None;
+        app.settings.toured = true;
     }
     app.tray = (!app.replay || arg("--tray")) && platform::start(&app.mail, &app.settings);
     if arg("--background") && app.tray {
@@ -1207,6 +1231,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.want = Some(Surface::Toast)
         }
         app.settings.welcomed = !arg("--welcome");
+        app.settings.toured = app.settings.welcomed;
+        if arg("--news") {
+            app.settings.seen = "0.1.0".into()
+        }
         app.saved = app.settings.clone();
     }
     let done = run(Rc::new(RefCell::new(app)));

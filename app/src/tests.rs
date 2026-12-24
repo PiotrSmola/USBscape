@@ -24,6 +24,8 @@ impl Rig {
             polish: pl,
             theme: Theme::Light,
             welcomed: true,
+            toured: true,
+            seen: tour::VERSION.into(),
             ..Default::default()
         };
         let (mail, inbox) = Mail::new();
@@ -251,6 +253,75 @@ fn first_start_asks_for_transparency_once() {
     assert!(rig.find("Transparency").is_some() && rig.find("Done").is_none());
 }
 #[test]
+fn first_start_continues_with_the_tour_and_returns() {
+    for pl in [false, true] {
+        let mut rig = Rig::new(pl, vec2(960., 620.));
+        let chosen = rig.app.select.clone();
+        rig.app.settings.quality = Quality::Matte;
+        rig.app.settings.welcomed = false;
+        rig.app.settings.toured = false;
+        rig.frames(3, vec![]);
+        assert!(rig.app.tour.is_none());
+        rig.say("Done", "Gotowe");
+        let mut pages = vec![rig.app.page];
+        while rig.find(rig.app.lang.t("Next", "Dalej")).is_some() {
+            rig.settle();
+            // What lies under the bubble stays still.
+            let page = rig.app.page;
+            rig.say("Map", "Mapa");
+            assert_eq!(rig.app.page, page);
+            rig.say("Next", "Dalej");
+            pages.push(rig.app.page);
+        }
+        for page in [Page::Bench, Page::History, Page::Settings] {
+            assert!(pages.contains(&page), "{page:?}");
+        }
+        rig.key(egui::Key::ArrowLeft);
+        assert!(rig.find(rig.app.lang.t("Next", "Dalej")).is_some());
+        assert!(!rig.app.saved.toured);
+        rig.key(egui::Key::ArrowRight);
+        rig.frame(vec![]);
+        rig.say("Done", "Gotowe");
+        assert!(rig.app.saved.toured && !rig.app.guided());
+        assert_eq!((rig.app.page, &rig.app.select), (Page::Map, &chosen));
+    }
+}
+#[test]
+fn an_update_shows_the_news_once_and_never_during_a_task() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    rig.app.settings.seen = "0.1.0".into();
+    rig.app.page = Page::Bench;
+    rig.frames(3, vec![]);
+    assert!(rig.app.news.is_none());
+    rig.click("Map");
+    rig.frames(3, vec![]);
+    rig.click("Show me");
+    assert!(rig.app.tour.is_some() && rig.app.news.is_none());
+    rig.key(egui::Key::Escape);
+    rig.frames(3, vec![]);
+    assert!(!rig.app.guided());
+    assert_eq!(rig.app.saved.seen, tour::VERSION);
+    // Both can be called back.
+    rig.click("Settings");
+    rig.settle();
+    rig.app.all_news();
+    rig.frames(3, vec![]);
+    rig.click("Got it");
+    rig.app.start_tour();
+    rig.frames(3, vec![]);
+    rig.click("Skip");
+    assert_eq!((rig.app.guided(), rig.app.page), (false, Page::Settings));
+}
+#[test]
+fn closing_the_window_ends_the_tour_for_good() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    rig.app.settings.toured = false;
+    rig.frames(3, vec![]);
+    assert!(rig.app.tour.is_some());
+    rig.app.detach();
+    assert!(rig.app.saved.toured && rig.app.tour.is_none());
+}
+#[test]
 fn escape_closes_one_thing_at_a_time() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
     rig.click("Test speed");
@@ -372,7 +443,7 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 18] = [
+    let views: [(&str, Vec2, Prepare); 27] = [
         ("map", vec2(1440., 900.), |_| {}),
         ("map-slow", vec2(1440., 900.), |r| {
             let slow = r.app.advice[0].subject().to_owned();
@@ -390,6 +461,17 @@ fn render_every_view() {
             r.app.settings.welcomed = false
         }),
         ("map-small", vec2(960., 620.), |_| {}),
+        ("news", vec2(1200., 800.), |r| {
+            r.app.settings.seen = "0.1.0".into()
+        }),
+        ("news-small", vec2(960., 620.), |r| r.app.all_news()),
+        ("tour-1", vec2(1440., 900.), |r| r.app.start_tour()),
+        ("tour-2", vec2(1440., 900.), |r| tour_at(r, 1)),
+        ("tour-3", vec2(1440., 900.), |r| tour_at(r, 2)),
+        ("tour-4", vec2(1440., 900.), |r| tour_at(r, 3)),
+        ("tour-6", vec2(1440., 900.), |r| tour_at(r, 5)),
+        ("tour-small", vec2(960., 620.), |r| r.app.start_tour()),
+        ("tour-small-2", vec2(960., 620.), |r| tour_at(r, 1)),
         ("map-dark", vec2(1440., 900.), |r| {
             r.app.settings.theme = Theme::Dark
         }),
@@ -512,6 +594,13 @@ fn render_every_view() {
             let png = picture(&state, &t, &v, "PC, port 5", Lang(pl)).unwrap();
             std::fs::write(dir.join("card.png"), png).unwrap();
         }
+    }
+}
+fn tour_at(rig: &mut Rig, step: usize) {
+    rig.app.start_tour();
+    for _ in 0..step {
+        rig.frame(vec![]);
+        rig.key(egui::Key::ArrowRight);
     }
 }
 fn platform_place(surface: Surface) -> Place {

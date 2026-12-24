@@ -209,7 +209,8 @@ impl App {
         if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             self.window_size = Some(r.size())
         }
-        let busy = self.bench.consent.is_some() || self.greeting();
+        self.guide();
+        let busy = self.bench.consent.is_some() || self.greeting() || self.guided();
         // Nothing under the consent sheet reacts, not even to the keyboard.
         let under = &mut ui.new_child(UiBuilder::new().max_rect(r));
         if busy {
@@ -244,9 +245,14 @@ impl App {
         }
         if self.greeting() {
             self.greet(ui, r)
-        } else if busy {
+        } else if self.bench.consent.is_some() {
             self.consent(ui, r)
+        } else if self.news.is_some() {
+            self.news_view(ui, r)
+        } else if self.tour.is_some() {
+            self.tour_view(ui, r, &nav.pages.map(|(page, _, area)| (page, area)))
         }
+        self.caption(ui, r);
     }
     /// Where the page names are, and where the plug is on its way.
     fn nav(&self, ui: &Ui, r: Rect) -> Nav {
@@ -353,45 +359,8 @@ impl App {
             let c = if on { pal.ink } else { pal.sub };
             centered(&p, area.center(), name, 14.5, on, c);
         }
-        let mut end = r.right() - 8.;
-        if cfg!(windows) {
-            let buttons = [
-                (Icon::Close, l.t("Close", "Zamknij")),
-                (Icon::Maximize, l.t("Maximize", "Maksymalizuj")),
-                (Icon::Minimize, l.t("Minimize", "Minimalizuj")),
-            ];
-            for (icon, name) in buttons {
-                let area = rect(end - 44., 12., 44., 40.);
-                let res = hit(ui, ("caption", name), area, name);
-                let mut c = pal.ink;
-                if res.hovered() {
-                    let close = icon == Icon::Close;
-                    let bg = if close {
-                        Color32::from_rgb(196, 43, 28)
-                    } else {
-                        pal.hover
-                    };
-                    p.rect_filled(area.shrink(3.), 10, bg);
-                    if close {
-                        c = Color32::WHITE
-                    }
-                }
-                draw(&p, icon, area.center(), 16., 1.9, c);
-                if res.clicked() {
-                    match icon {
-                        Icon::Minimize => ctx.send_viewport_cmd(Cmd::Minimized(true)),
-                        Icon::Maximize => ctx.send_viewport_cmd(Cmd::Maximized(!maximized)),
-                        _ if self.tray => self.want = None,
-                        _ => self.leave(),
-                    }
-                    ctx.request_repaint();
-                }
-                end -= 44.;
-            }
-            if !maximized {
-                self.edges(ui, r)
-            }
-        }
+        // The window buttons come last, over everything.
+        let end = r.right() - if cfg!(windows) { 140. } else { 8. };
         let wide = (end - nav.end - 30.).clamp(120., 230.);
         let well = rect(end - 12. - wide, 15., wide, 34.);
         p.rect_filled(well, 9, pal.hover);
@@ -418,6 +387,61 @@ impl App {
             let s = l.t("Sample data", "Dane przykładowe");
             right(&p, pos2(well.left() - 20., 32.), s, 12., true, pal.warn);
         }
+    }
+    /// Window buttons and edges. They work even while a sheet is open.
+    fn caption(&mut self, ui: &Ui, r: Rect) {
+        if !cfg!(windows) {
+            return;
+        }
+        let (l, pal, ctx) = (self.lang, self.pal, ui.ctx().clone());
+        let p = ui.painter().clone();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let mut end = r.right() - 8.;
+        let buttons = [
+            (Icon::Close, l.t("Close", "Zamknij")),
+            (Icon::Maximize, l.t("Maximize", "Maksymalizuj")),
+            (Icon::Minimize, l.t("Minimize", "Minimalizuj")),
+        ];
+        for (icon, name) in buttons {
+            let area = rect(end - 44., 12., 44., 40.);
+            let res = hit(ui, ("caption", name), area, name);
+            let mut c = pal.ink;
+            if res.hovered() {
+                let close = icon == Icon::Close;
+                let bg = if close {
+                    Color32::from_rgb(196, 43, 28)
+                } else {
+                    pal.hover
+                };
+                p.rect_filled(area.shrink(3.), 10, bg);
+                if close {
+                    c = Color32::WHITE
+                }
+            }
+            draw(&p, icon, area.center(), 16., 1.9, c);
+            if res.clicked() {
+                match icon {
+                    Icon::Minimize => ctx.send_viewport_cmd(Cmd::Minimized(true)),
+                    Icon::Maximize => ctx.send_viewport_cmd(Cmd::Maximized(!maximized)),
+                    _ if self.tray => self.want = None,
+                    _ => self.leave(),
+                }
+                ctx.request_repaint();
+            }
+            end -= 44.;
+        }
+        if !maximized {
+            self.edges(ui, r)
+        }
+    }
+    /// Keeps clicks from what lies under a sheet. Its top still moves the window.
+    pub fn veil(&self, ui: &Ui, r: Rect) -> Response {
+        let res = ui.interact(r, Id::new("veil"), Sense::click_and_drag());
+        let from = ui.input(|i| i.pointer.press_origin());
+        if cfg!(windows) && res.drag_started() && from.is_some_and(|m| m.y < 72.) {
+            ui.ctx().send_viewport_cmd(Cmd::StartDrag)
+        }
+        res
     }
     /// Resize handles, because the window has no system frame.
     fn edges(&self, ui: &Ui, r: Rect) {
@@ -534,7 +558,7 @@ impl App {
     fn greet(&mut self, ui: &mut Ui, r: Rect) {
         let (l, pal) = (self.lang, self.pal);
         let p = ui.painter().clone();
-        ui.interact(r, Id::new("veil"), Sense::click_and_drag());
+        self.veil(ui, r);
         let sheet = Rect::from_center_size(r.center(), vec2(480., 312.));
         self.capture(ui, 2, &[sheet]);
         let look = Look {
@@ -578,7 +602,7 @@ impl App {
             return;
         };
         let p = ui.painter().clone();
-        ui.interact(r, Id::new("veil"), Sense::click_and_drag());
+        self.veil(ui, r);
         p.rect_filled(
             r,
             0,
