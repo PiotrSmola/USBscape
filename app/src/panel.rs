@@ -80,6 +80,7 @@ impl App {
         let p = ui.painter().clone();
         let look = Look {
             floor: place.pane.bottom() + 12.,
+            reach: 24.,
             ..self.look(22., 34.)
         };
         pour(&p, self.engine.as_ref(), self.finish(), &blobs, &look);

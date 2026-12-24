@@ -65,6 +65,7 @@ fn put(p: &Painter, name: &'static str, c: Pos2, width: f32, tint: Color32) {
             cache.insert(key, made.clone());
         });
         // Glass that lies over it can only show it from the next frame on.
+        crate::glass::stale(p.ctx());
         p.ctx().request_repaint();
         made
     });

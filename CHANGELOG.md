@@ -2,6 +2,15 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
+## 0.3.2
+
+**Fixed**
+
+- Much less work for the graphics card. Glass is drawn again only where something under it changed, not on every mouse move. Moving the window shifts the blurred desktop instead of blurring it again.
+- The program draws on the graphics card that the main screen is plugged into. It used to pick the weakest one, which in a desktop computer is the small one inside the processor.
+- Screens faster than 90 Hz no longer make every movement cost two to four times as much. The desktop under the glass is copied less often.
+- The shadow of the tray panel no longer ends in a straight line.
+
 ## 0.3.1
 
 **Fixed**

@@ -2,7 +2,7 @@
 //! screen readers get, then clicked with pointer events.
 use super::*;
 use crate::{export::*, glass::paint_to};
-use egui::{Event, PointerButton, RawInput, accesskit, pos2};
+use egui::{Color32, Event, PointerButton, RawInput, accesskit, pos2};
 use egui_wgpu::RenderState;
 
 struct Rig {
@@ -14,6 +14,8 @@ struct Rig {
     nodes: Vec<(String, Rect)>,
     state: Option<RenderState>,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// Where the window is on the screen.
+    at: Pos2,
 }
 impl Rig {
     fn new(pl: bool, size: Vec2) -> Self {
@@ -49,9 +51,29 @@ impl Rig {
             nodes: vec![],
             state: None,
             shapes,
+            at: Pos2::ZERO,
         };
         rig.frames(4, vec![]);
         rig
+    }
+    /// From here on with real glass.
+    fn light(&mut self, state: &RenderState) {
+        self.frames(2, vec![]);
+        // The atlas was already handed out during the first frames.
+        let atlas = self.ctx.fonts(|f| f.image());
+        let full = egui::epaint::ImageDelta::full(
+            egui::ImageData::Color(atlas.into()),
+            egui::TextureOptions::LINEAR,
+        );
+        let id = egui::TextureId::default();
+        state
+            .renderer
+            .write()
+            .update_texture(&state.device, &state.queue, id, &full);
+        art::forget(&self.ctx);
+        self.state = Some(state.clone());
+        self.app.engine = Some(Engine::new(state));
+        self.app.settings.quality = Quality::Glass;
     }
     fn frame(&mut self, events: Vec<Event>) {
         self.time += 1. / 30.;
@@ -64,6 +86,7 @@ impl Rig {
         };
         let view = input.viewports.entry(input.viewport_id).or_default();
         view.native_pixels_per_point = Some(self.scale);
+        view.inner_rect = Some(Rect::from_min_size(self.at, self.size));
         let out = self.ctx.run(input, |ctx| self.app.frame(ctx));
         if let Some(s) = &self.state {
             let mut r = s.renderer.write();
@@ -426,6 +449,13 @@ fn removing_target_cancels_pending_consent() {
     assert_eq!(a.bench.error, Some(Failure::Changed));
 }
 
+#[test]
+fn fast_screens_do_not_cost_more() {
+    let rate = |hertz: u32| hertz / stride(hertz);
+    assert_eq!([59, 60, 75, 90].map(rate), [59, 60, 75, 90]);
+    assert_eq!([120, 144, 165, 240, 360].map(rate), [60, 72, 55, 60, 72]);
+}
+
 // Set USBSCAPE_RENDER_DIR to a scratch directory to see every page as PNG.
 #[test]
 #[ignore = "requires a wgpu adapter and USBSCAPE_RENDER_DIR"]
@@ -535,22 +565,7 @@ fn render_every_view() {
         let state = separate(&base);
         let mut rig = Rig::new(pl, size);
         rig.scale = scale;
-        rig.frames(2, vec![]);
-        // The atlas was already handed out during the first frames.
-        let atlas = rig.ctx.fonts(|f| f.image());
-        let full = egui::epaint::ImageDelta::full(
-            egui::ImageData::Color(atlas.into()),
-            egui::TextureOptions::LINEAR,
-        );
-        let id = egui::TextureId::default();
-        state
-            .renderer
-            .write()
-            .update_texture(&state.device, &state.queue, id, &full);
-        art::forget(&rig.ctx);
-        rig.state = Some(state.clone());
-        rig.app.engine = Some(Engine::new(&state));
-        rig.app.settings.quality = Quality::Glass;
+        rig.light(&state);
         // The desktop under the window, from a picture.
         if let Ok(path) = std::env::var("USBSCAPE_RENDER_BEHIND") {
             let i = image::open(path).unwrap().to_rgba8();
@@ -598,6 +613,105 @@ fn render_every_view() {
             let png = picture(&state, &t, &v, "PC, port 5", Lang(pl)).unwrap();
             std::fs::write(dir.join("card.png"), png).unwrap();
         }
+    }
+}
+/// What a frame costs. A software adapter makes the work on pixels visible, and
+/// that is the part a small graphics card feels.
+#[test]
+#[ignore = "requires a wgpu adapter, prints times"]
+fn cost_of_a_frame() {
+    let instance = wgpu::Instance::default();
+    let config = Default::default();
+    let state = pollster::block_on(RenderState::create(
+        &config, &instance, None, None, 1, false,
+    ));
+    let state = state.unwrap();
+    let mut picture = egui::ColorImage::filled([1500, 1000], Color32::GRAY);
+    for (i, p) in picture.pixels.iter_mut().enumerate() {
+        *p = Color32::from_rgb((i % 251) as u8, (i / 1500 % 241) as u8, 120)
+    }
+    let shot = glass::Shot {
+        origin: [0, 0],
+        image: picture,
+    };
+    type Step = fn(&mut Rig, usize) -> Vec<Event>;
+    let still: Step = |_, _| vec![];
+    let mouse: Step = |_, i| {
+        let x = 420. + (i * 7 % 90) as f32;
+        vec![Event::PointerMoved(pos2(x, 700.))]
+    };
+    let moved: Step = |r, i| {
+        r.at = pos2(i as f32 * 3., i as f32 * 2.);
+        vec![]
+    };
+    let video: Step = |r, _| {
+        let shot = glass::Shot {
+            origin: [0, 0],
+            image: egui::ColorImage::filled([1500, 1000], Color32::GRAY),
+        };
+        let e = r.app.engine.as_ref().unwrap();
+        r.app.behind = Some(e.backdrop(r.app.behind.take(), &shot));
+        vec![]
+    };
+    for (name, panel, clarity, step) in [
+        ("map, redrawn", false, 50, still),
+        ("map, mouse", false, 50, mouse),
+        ("map, window moves", false, 50, moved),
+        ("map, window moves, clarity 0", false, 0, moved),
+        ("map, desktop changes", false, 50, video),
+        ("panel, redrawn", true, 50, still),
+        ("panel, desktop changes", true, 50, video),
+    ] {
+        let place = platform_place(Surface::Panel);
+        let size = if panel { place.size } else { vec2(1360., 850.) };
+        let mut rig = Rig::new(true, size);
+        if panel {
+            rig.app.surface = Some(Surface::Panel);
+            rig.app.want = rig.app.surface;
+            rig.app.place = Some(place);
+        }
+        rig.app.settings.clarity = clarity;
+        rig.light(&state);
+        if panel || clarity > 0 {
+            let e = rig.app.engine.as_ref().unwrap();
+            rig.app.behind = Some(e.backdrop(None, &shot));
+        }
+        // The blinking cable to a better port has stopped.
+        rig.app.map.pulse = Instant::now().checked_sub(map::PULSE).unwrap();
+        rig.settle();
+        let [w, h] = [size.x as u32, size.y as u32];
+        let view = offscreen(&state, w, h).create_view(&Default::default());
+        let (mut below, mut last) = (Duration::ZERO, Duration::ZERO);
+        let mut turns = [0; 4];
+        const N: usize = 24;
+        for i in 0..N + 4 {
+            let start = Instant::now();
+            let events = step(&mut rig, i);
+            if i == 4 {
+                turns = rig.app.engine.as_ref().unwrap().turns()
+            }
+            rig.frame(events);
+            state.device.poll(wgpu::PollType::Wait).unwrap();
+            let middle = Instant::now();
+            let mut encoder = state.device.create_command_encoder(&Default::default());
+            let shapes = std::mem::take(&mut rig.shapes);
+            let paper = rig.app.pal.paper;
+            paint_to(&state, &rig.ctx, &mut encoder, &view, [w, h], shapes, paper);
+            state.queue.submit([encoder.finish()]);
+            state.device.poll(wgpu::PollType::Wait).unwrap();
+            if i >= 4 {
+                below += middle - start;
+                last += middle.elapsed()
+            }
+        }
+        let ms = |d: Duration| d.as_secs_f32() * 1000. / N as f32;
+        let now = rig.app.engine.as_ref().unwrap().turns();
+        let drawn: Vec<_> = now.iter().zip(turns).map(|(a, b)| a - b).collect();
+        println!(
+            "{name}: scenes {:.1} + window {:.1} ms, scenes drawn {drawn:?} of {N}",
+            ms(below),
+            ms(last)
+        );
     }
 }
 fn tour_at(rig: &mut Rig, step: usize) {

@@ -46,7 +46,7 @@ struct Cable<'a> {
     to: Pos2,
 }
 /// The suggested port pulses only briefly. An idle window must not redraw.
-const PULSE: Duration = Duration::from_secs(6);
+pub const PULSE: Duration = Duration::from_secs(6);
 
 #[derive(Default)]
 struct Plan<'a> {
@@ -473,7 +473,7 @@ impl App {
                 tube(&q, &path, wide * z, core * z, ink, pal);
             } else {
                 let beat = if motion && self.map.pulse.elapsed() < PULSE {
-                    ctx.request_repaint_after(Duration::from_millis(33));
+                    ctx.request_repaint_after(Duration::from_millis(66));
                     0.5 + 0.5 * (ctx.input(|i| i.time) * 2.4).sin() as f32
                 } else {
                     0.35

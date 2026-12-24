@@ -115,7 +115,22 @@ const STEPS: [Step; 7] = [
     ),
 ];
 /// Newest first. Only what someone notices, the rest is in CHANGELOG.md.
-const NEWS: [News; 3] = [
+const NEWS: [News; 4] = [
+    News {
+        version: "0.3.2",
+        items: &[Item {
+            title: (
+                "Lighter on the graphics card",
+                "Mniejsze obciążenie karty graficznej",
+            ),
+            body: (
+                "Glass is drawn again only where something changed. The program also uses the graphics card that your screen is plugged into.",
+                "Szkło rysuje się od nowa tylko tam, gdzie coś się zmieniło. Program używa też tej karty graficznej, do której podłączony jest ekran.",
+            ),
+            stop: None,
+        }],
+        fixes: &[],
+    },
     News {
         version: "0.3.1",
         items: &[Item {
@@ -609,7 +624,7 @@ mod tests {
     #[test]
     fn an_update_tells_only_what_is_new() {
         assert_eq!(since("0.2.0").map(|n| n.version).last(), Some("0.3.0"));
-        assert_eq!(since("0.1.0").count(), 3);
+        assert_eq!(since("0.1.0").count(), 4);
         assert_eq!(since("0.3.0").map(|n| n.version).last(), Some("0.3.1"));
         assert_eq!(since(VERSION).count(), 0);
         assert_eq!(since("0.10.0").count(), 0);

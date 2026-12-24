@@ -3,7 +3,7 @@ resolver = "2"
 members = ["usb-core", "disk-bench", "storage", "app", "cli"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["Piotr Smoła <piotrsmola2002@gmail.com>"]

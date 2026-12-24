@@ -7,7 +7,8 @@ struct Params {
     tint: vec4<f32>,   // rgb, rim strength
     box: array<vec4<f32>, 6>, // centre, half size
     opt: array<vec4<f32>, 6>, // corner radius, zoom, tint amount, blur amount
-    more: vec4<f32>,   // y where the shadow has to end, least tint, brightness to reach
+    more: vec4<f32>,   // y where the shadow has to end, least tint, brightness to reach,
+                       // how far a shadow may go
 }
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -36,24 +37,40 @@ fn field(p: vec2<f32>) -> f32 {
 }
 fn look_up(p: vec2<f32>, blur: f32) -> vec3<f32> {
     let uv = p * u.screen.z / u.screen.xy;
-    let sharp = textureSampleLevel(scene, smp, uv, 0.0).rgb;
     let soft = textureSampleLevel(frosted, smp, uv, 0.0).rgb;
-    return mix(sharp, soft, blur);
+    if (blur >= 1.0) {
+        return soft;
+    }
+    return mix(textureSampleLevel(scene, smp, uv, 0.0).rgb, soft, blur);
 }
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = pos.xy / u.screen.z;
     let d = field(p);
     let cover = clamp(0.5 - d * u.screen.z, 0.0, 1.0);
-    let below = max(field(p - vec2<f32>(0.0, 9.0)) + 4.0, 0.0);
-    let room = 1.0 - smoothstep(u.more.x - 12.0, u.more.x, p.y);
-    let shadow = u.look.w * exp(-below * below / 900.0) * (1.0 - cover) * room;
+    // Most of the area around joined shapes is too far away for a shadow.
+    if (cover == 0.0 && (u.look.w == 0.0 || d > 90.0)) {
+        return vec4<f32>(0.0);
+    }
+    var shadow = 0.0;
+    if (cover < 1.0) {
+        let below = max(field(p - vec2<f32>(0.0, 9.0)) + 4.0, 0.0);
+        let room = (1.0 - smoothstep(u.more.x - 12.0, u.more.x, p.y))
+            * (1.0 - smoothstep(0.0, u.more.w, d));
+        shadow = u.look.w * exp(-below * below / 900.0) * (1.0 - cover) * room;
+    }
     if (cover == 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, shadow);
     }
-    let e = vec2<f32>(0.5, 0.0);
-    let g = vec2<f32>(field(p + e.xy) - field(p - e.xy), field(p + e.yx) - field(p - e.yx));
-    let n = g / max(length(g), 0.0001);
+    // Far inside the glass is flat, and no light from the rim gets there.
+    let bezel = u.look.x;
+    let deep = d < -max(bezel, 48.0);
+    var n = vec2<f32>(0.0);
+    if (!deep) {
+        let e = vec2<f32>(0.5, 0.0);
+        let g = vec2<f32>(field(p + e.xy) - field(p - e.xy), field(p + e.yx) - field(p - e.yx));
+        n = g / max(length(g), 0.0001);
+    }
     // Options of the nearest shapes, blended across a joint.
     var opt = vec4<f32>(0.0);
     var q = p;
@@ -68,15 +85,17 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     q = p + (q - p) / sum;
 
     // Squircle bezel: the surface is steep at the rim and flat inside.
-    let bezel = u.look.x;
     let t = clamp(-d / bezel, 0.0, 1.0);
-    let s = 1.0 - t;
-    let s4 = min(s * s * s * s, 0.9995);
-    let height = pow(1.0 - s4, 0.25);
-    let slope = s * s * s / pow(1.0 - s4, 0.75) * 0.9;
-    let angle = atan(slope);
-    let bend = tan(angle - asin(sin(angle) / 1.5));
-    let shift = -n * (bezel * 0.75 * height + 9.0) * bend * u.look.z;
+    var shift = vec2<f32>(0.0);
+    if (t < 1.0 && u.look.z > 0.0) {
+        let s = 1.0 - t;
+        let s4 = min(s * s * s * s, 0.9995);
+        let height = pow(1.0 - s4, 0.25);
+        let slope = s * s * s / pow(1.0 - s4, 0.75) * 0.9;
+        let angle = atan(slope);
+        let bend = tan(angle - asin(sin(angle) / 1.5));
+        shift = -n * (bezel * 0.75 * height + 9.0) * bend;
+    }
     let inner = smoothstep(0.0, 1.0, t);
     let blur = opt.w * mix(mix(0.92, 0.4, u.look.z), 1.0, inner);
     var c = look_up(q + shift, blur);
@@ -96,6 +115,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let amount = max(u.more.y, need / (1.0 + need)) * opt.z;
     c = mix(c, u.tint.rgb, min(amount, 1.0) * mix(0.42, 1.0, inner));
 
+    if (deep) {
+        return vec4<f32>(c, 1.0);
+    }
     // Light comes from the top left and leaves at the bottom right.
     let facing = dot(n, vec2<f32>(-0.55, -0.835));
     let rim = u.tint.w;

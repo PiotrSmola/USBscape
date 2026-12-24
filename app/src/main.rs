@@ -55,6 +55,20 @@ enum Surface {
     Panel,
     Toast,
 }
+/// How soon changes on the desktop have to show through the glass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pace {
+    Panel,
+    /// So much blur that nobody can see single pictures of a film.
+    Window,
+    /// To save power.
+    Calm,
+}
+/// Fast screens show each picture several times, so that a mouse move does not
+/// cost twice or four times as much there. The result stays around 60 a second.
+fn stride(hertz: u32) -> u32 {
+    ((hertz as f32 / 66.).round() as u32).max(1)
+}
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(unix, allow(dead_code))]
 enum Action {
@@ -219,7 +233,7 @@ struct App {
     place: Option<Place>,
     behind: Option<glass::Backdrop>,
     /// Whether the desktop is being followed, and calmly.
-    live: Option<bool>,
+    live: Option<Pace>,
     /// When it first showed through.
     shone: Option<Instant>,
     window_size: Option<Vec2>,
@@ -230,6 +244,8 @@ struct App {
     /// Frames that the waiting panel still draws, so that its pictures and
     /// letters are on the graphics card before anyone looks.
     warm: u8,
+    /// When the last frame began.
+    drawn: Instant,
     /// The frame that may be seen first.
     reveal: u64,
     pinned: bool,
@@ -300,6 +316,7 @@ impl App {
             parked: false,
             parking: true,
             warm: 0,
+            drawn: Instant::now(),
             reveal: 0,
             pinned: false,
             quit: false,
@@ -926,6 +943,20 @@ impl App {
             ctx.send_viewport_cmd(Cmd::Focus)
         }
     }
+    /// Wait until it is worth drawing again, see `stride`.
+    fn rest(&mut self) {
+        // The first picture of a panel is never late.
+        if !self.parked
+            && !platform::covered()
+            && let Some(hertz) = platform::hertz()
+            && let n @ 2.. = stride(hertz)
+        {
+            // The screen itself does the rest, half a picture is enough room.
+            let gap = Duration::from_secs_f32((n as f32 - 0.5) / hertz as f32);
+            std::thread::sleep(gap.saturating_sub(self.drawn.elapsed()));
+        }
+        self.drawn = Instant::now();
+    }
     /// Put the waiting panel next to the tray icon. False if it has to be drawn
     /// in another size first.
     fn unpark(&mut self, ctx: &Context) -> bool {
@@ -987,10 +1018,15 @@ impl App {
     fn follow(&mut self) {
         let through = self.surface != Some(Surface::Window) || self.settings.clarity > 0;
         let on = through && self.finish() != Finish::Flat;
-        let want = on.then_some(self.finish() == Finish::Matte);
+        let pace = match self.surface {
+            _ if self.finish() == Finish::Matte => Pace::Calm,
+            Some(Surface::Window) => Pace::Window,
+            _ => Pace::Panel,
+        };
+        let want = on.then_some(pace);
         if self.live != want {
             self.live = want;
-            platform::live(on, want == Some(true), &self.mail);
+            platform::live(on, pace, &self.mail);
             if !on && self.surface == Some(Surface::Window) {
                 self.behind = None;
                 self.shone = None;
@@ -1151,6 +1187,7 @@ impl eframe::App for View {
                 app.frame_ms = app.frame_ms * 0.95 + s * 1000. * 0.05
             }
         }
+        app.rest();
         app.frame(ctx);
         if arg("--smoke-ui") {
             if ctx.cumulative_frame_nr() >= 3 {

@@ -27,10 +27,13 @@ mod desktop {
     pub fn unpark() -> bool {
         true
     }
+    pub fn hertz() -> Option<u32> {
+        None
+    }
     pub fn lost() -> bool {
         false
     }
-    pub fn live(_: bool, _: bool, _: &Mail) {}
+    pub fn live(_: bool, _: crate::Pace, _: &Mail) {}
     pub fn latest() -> Option<crate::glass::Shot> {
         None
     }

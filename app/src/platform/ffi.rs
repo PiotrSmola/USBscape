@@ -430,8 +430,8 @@ fn exclude(hwnd: HWND, on: bool) -> bool {
 }
 /// Follow what happens under the window while it is open. The window leaves
 /// itself out of screen captures, so the picture holds only what is below it.
-/// `calm` saves power with fewer pictures.
-pub fn live(on: bool, calm: bool, mail: &Mail) {
+/// Every picture costs a copy of that part of the screen, so `pace` limits them.
+pub fn live(on: bool, pace: crate::Pace, mail: &Mail) {
     let turn = WATCH.fetch_add(1, Relaxed) + 1;
     let view = VIEW.load(Relaxed);
     if view == 0 {
@@ -443,13 +443,16 @@ pub fn live(on: bool, calm: bool, mail: &Mail) {
         return;
     }
     let mail = mail.clone();
-    std::thread::spawn(move || watch(view as HWND as isize, turn, calm, mail));
+    std::thread::spawn(move || watch(view as HWND as isize, turn, pace, mail));
 }
-fn watch(view: isize, turn: u32, calm: bool, mail: Mail) {
-    const TICK: Duration = Duration::from_millis(30);
+fn watch(view: isize, turn: u32, pace: crate::Pace, mail: Mail) {
+    const TICK: Duration = Duration::from_millis(25);
     let hwnd = view as HWND;
-    let slowest = Duration::from_millis(if calm { 500 } else { 150 });
-    let quickest = if calm { TICK * 5 } else { TICK };
+    let (quickest, slowest) = match pace {
+        crate::Pace::Panel => (TICK * 2, Duration::from_millis(150)),
+        crate::Pace::Window => (TICK * 4, Duration::from_millis(200)),
+        crate::Pace::Calm => (TICK * 6, Duration::from_millis(500)),
+    };
     let (mut camera, mut last) = (None::<Camera>, Vec::<[u8; 4]>::new());
     let mut seen = [0; 2];
     let mut pause = quickest;
@@ -500,7 +503,8 @@ fn watch(view: isize, turn: u32, calm: bool, mail: Mail) {
         if seen == origin && last == pixels {
             pause = (pause * 3 / 2).min(slowest);
         } else {
-            pause = quickest;
+            // A moving window needs the next piece of the desktop soon.
+            pause = if seen == origin { quickest } else { TICK * 2 };
             seen = origin;
             last.clear();
             last.extend_from_slice(pixels);
@@ -762,8 +766,57 @@ pub fn lost() -> bool {
     let gone = GONE.lock().ok();
     gone.is_some_and(|g| g.as_ref().is_some_and(|g| g.load(Relaxed)))
 }
+/// Maker and model of the graphics card that the main screen is plugged into.
+fn screen_card() -> Option<(u32, u32)> {
+    (0..16).find_map(|i| unsafe {
+        let mut d = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as _,
+            ..zeroed()
+        };
+        let main = EnumDisplayDevicesW(null(), i, &mut d, 0) != 0
+            && d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0;
+        main.then(|| card(&String::from_utf16_lossy(&d.DeviceID)))?
+    })
+}
+/// From a name like `PCI\VEN_10DE&DEV_2C05&SUBSYS_...`.
+fn card(id: &str) -> Option<(u32, u32)> {
+    let part = |name| {
+        let (_, rest) = id.split_once(name)?;
+        u32::from_str_radix(rest.get(..4)?, 16).ok()
+    };
+    Some((part("VEN_")?, part("DEV_")?))
+}
+/// How often the screen under the window shows a picture, in hertz.
+pub fn hertz() -> Option<u32> {
+    static LAST: Mutex<(isize, u32)> = Mutex::new((0, 0));
+    let hwnd = VIEW.load(Relaxed) as HWND;
+    if hwnd.is_null() {
+        return None;
+    }
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut last = LAST.lock().ok()?;
+        if last.0 != monitor as isize {
+            let mut m = zeroed::<MONITORINFOEXW>();
+            m.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as _;
+            let mut mode = DEVMODEW {
+                dmSize: size_of::<DEVMODEW>() as _,
+                ..zeroed()
+            };
+            let known = GetMonitorInfoW(monitor, (&raw mut m).cast()) != 0
+                && EnumDisplaySettingsW(m.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0;
+            *last = (
+                monitor as isize,
+                if known { mode.dmDisplayFrequency } else { 0 },
+            );
+        }
+        // 0 and 1 stand for the default of the hardware.
+        Some(last.1).filter(|v| *v > 1)
+    }
+}
 fn connect() -> Option<Gpu> {
     use egui_wgpu::wgpu::*;
+    let screen = screen_card();
     [
         (Backends::DX12, false),
         (Backends::VULKAN, false),
@@ -775,15 +828,22 @@ fn connect() -> Option<Gpu> {
             backends,
             ..Default::default()
         });
+        // On another card than the screen's every picture would have to be copied
+        // over. In a desktop computer that other one is also the weakest.
+        let near = instance.enumerate_adapters(backends).into_iter().find(|a| {
+            let i = a.get_info();
+            !software && screen == Some((i.vendor, i.device))
+        });
         pollster::block_on(async {
-            let adapter = instance
-                .request_adapter(&RequestAdapterOptions {
-                    power_preference: PowerPreference::LowPower,
-                    force_fallback_adapter: software,
-                    compatible_surface: None,
-                })
-                .await
-                .ok()?;
+            let options = RequestAdapterOptions {
+                power_preference: PowerPreference::LowPower,
+                force_fallback_adapter: software,
+                compatible_surface: None,
+            };
+            let adapter = match near {
+                Some(a) => a,
+                None => instance.request_adapter(&options).await.ok()?,
+            };
             let (device, queue) = adapter
                 .request_device(&DeviceDescriptor {
                     required_limits: Limits {
@@ -1019,6 +1079,12 @@ mod tests {
             right,
             bottom,
         }
+    }
+    #[test]
+    fn the_name_of_a_card_tells_its_maker_and_model() {
+        let id = "PCI\\VEN_10DE&DEV_2C05&SUBSYS_53361462&REV_A1";
+        assert_eq!(card(id), Some((0x10DE, 0x2C05)));
+        assert_eq!(card("ROOT\\BasicDisplay"), None);
     }
     #[test]
     fn panel_stays_on_screen_and_grows_from_the_icon() {

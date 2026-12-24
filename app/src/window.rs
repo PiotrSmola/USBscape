@@ -50,6 +50,7 @@ impl App {
             rim: if self.pal.dark { 0.42 } else { 1. },
             level: usize::from(self.surface == Some(Surface::Window)),
             floor: 1e6,
+            reach: 1e6,
         }
     }
     pub fn pour(&self, p: &Painter, blobs: &[Blob], bezel: f32, join: f32) {
@@ -91,7 +92,7 @@ impl App {
         true
     }
     /// The paper of the full window, with the desktop shining through it.
-    fn sheer(&mut self, ctx: &Context, r: Rect) -> Option<TextureId> {
+    fn sheer(&mut self, ctx: &Context, r: Rect) -> Option<(TextureId, Rect)> {
         let finish = self.finish();
         let (id, area) = self.below(ctx, r).filter(|_| finish != Finish::Flat)?;
         let c = self.clarity();
@@ -122,7 +123,7 @@ impl App {
             LIGHT
         };
         let turn = self.behind.as_ref().map(|b| b.turn);
-        let floats = [area.min.x, area.min.y, r.width(), r.height(), c, tint];
+        let floats = [area.width(), area.height(), c, tint];
         let bits = floats.map(f32::to_bits);
         let scale = ctx.pixels_per_point().to_bits();
         let key = Id::new((
@@ -133,21 +134,19 @@ impl App {
             finish == Finish::Glass,
             look.tint,
         ));
-        let mut below = epaint::Mesh::with_texture(id);
-        below.add_rect_with_uv(area, WHOLE, Color32::WHITE);
-        let below = epaint::ClippedShape {
-            clip_rect: r,
-            shape: Shape::mesh(below),
-        };
+        // The part of the picture that the window covers now.
+        let part = |p: Pos2| ((p - area.min) / area.size()).to_pos2();
+        let part = Rect::from_min_max(part(r.min), part(r.max));
         let how = (&look, tint, finish);
         let e = self.engine.as_mut()?;
-        Some(e.paper(ctx, vec![below], key.value(), passes, how))
+        let id = e.paper(ctx, (id, area.size()), key.value(), passes, how);
+        Some((id, part))
     }
     pub fn paper(&mut self, ui: &Ui, r: Rect) {
         let sheer = self.sheer(ui.ctx(), r);
         let p = ui.painter();
-        if let Some(id) = sheer {
-            p.image(id, r, WHOLE, Color32::WHITE);
+        if let Some((id, part)) = sheer {
+            p.image(id, r, part, Color32::WHITE);
         } else {
             p.rect_filled(r, 0, self.pal.paper);
         }
@@ -161,12 +160,13 @@ impl App {
     }
     /// The background again, over the page. Heights with how much covers there.
     pub fn strip(&self, ui: &Ui, r: Rect, ends: [(f32, f32); 3]) {
-        let id = ui
+        let sheer = ui
             .ctx()
-            .data(|d| d.get_temp::<Option<TextureId>>(Id::new("paper")));
-        let id = id.flatten();
-        let mut mesh = epaint::Mesh::with_texture(id.unwrap_or_default());
-        let c = if id.is_some() {
+            .data(|d| d.get_temp::<Option<(TextureId, Rect)>>(Id::new("paper")));
+        let sheer = sheer.flatten();
+        let id = sheer.map(|s| s.0).unwrap_or_default();
+        let mut mesh = epaint::Mesh::with_texture(id);
+        let c = if sheer.is_some() {
             Color32::WHITE
         } else {
             self.pal.paper
@@ -175,8 +175,8 @@ impl App {
             for x in [0., 1.] {
                 mesh.vertices.push(epaint::Vertex {
                     pos: r.min + vec2(r.width() * x, y),
-                    uv: match id {
-                        Some(_) => pos2(x, y / r.height()),
+                    uv: match sheer {
+                        Some((_, part)) => part.lerp_inside(vec2(x, y / r.height())),
                         None => epaint::WHITE_UV,
                     },
                     color: c.gamma_multiply(alpha),

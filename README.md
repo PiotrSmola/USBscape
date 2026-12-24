@@ -94,7 +94,7 @@ The test machine has no graphics card, so moving glass is drawn by the processor
 - **A map from the system's own data** – SetupAPI and hub IOCTLs on Windows, sysfs on Linux, IOKit on macOS. All of them produce one `Capture`, which can be saved and replayed on another computer.
 - **Advice as plain functions** – the rules read a snapshot and return findings, so they are tested without hardware.
 - **Honest unknowns** – a speed that the system does not report is shown as unknown.
-- **Glass on the GPU** – WGSL shaders blur and refract what lies under each pane. A window where nothing changes is not redrawn.
+- **Glass on the GPU** – WGSL shaders blur and refract what lies under each pane. A window where nothing changes is not redrawn, and glass whose background stays the same is reused.
 - **Quiet in the tray** – the panel waits off the screen and draws only when the devices change.
 - **Careful with drives** – a test never starts by itself, writes only new files in its own folder and deletes them afterwards. Raw access is read-only and asks you to type the device's name.
 - **Pictures from code** – devices and sockets are modelled in a Blender script, [`art/render.py`](art/render.py).
