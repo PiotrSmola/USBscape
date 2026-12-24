@@ -456,6 +456,17 @@ fn fast_screens_do_not_cost_more() {
     assert_eq!([120, 144, 165, 240, 360].map(rate), [60, 72, 55, 60, 72]);
 }
 
+#[test]
+fn waiting_for_a_fast_screen_is_not_slowness() {
+    let mut app = Rig::new(false, vec2(900., 600.)).app;
+    app.rested = Duration::from_millis(12);
+    (0..200).for_each(|_| app.took(0.014));
+    assert!((1.9..2.1).contains(&app.frame_ms), "{}", app.frame_ms);
+    app.rested = Duration::ZERO;
+    (0..200).for_each(|_| app.took(0.014));
+    assert!(app.frame_ms > 13.);
+}
+
 // Set USBSCAPE_RENDER_DIR to a scratch directory to see every page as PNG.
 #[test]
 #[ignore = "requires a wgpu adapter and USBSCAPE_RENDER_DIR"]

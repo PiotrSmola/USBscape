@@ -2,6 +2,12 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
+## 0.3.3
+
+**Fixed**
+
+- With the glass set to automatic, 0.3.2 could turn it frosted on screens faster than 90 Hz. The program counted its own waiting for the screen as slow drawing.
+
 ## 0.3.2
 
 **Fixed**

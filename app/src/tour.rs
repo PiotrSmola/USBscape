@@ -115,7 +115,15 @@ const STEPS: [Step; 7] = [
     ),
 ];
 /// Newest first. Only what someone notices, the rest is in CHANGELOG.md.
-const NEWS: [News; 4] = [
+const NEWS: [News; 5] = [
+    News {
+        version: "0.3.3",
+        items: &[],
+        fixes: &[(
+            "Automatic glass no longer turns frosted on screens faster than 90 Hz.",
+            "Szkło w trybie automatycznym nie robi się już matowe na ekranach szybszych niż 90 Hz.",
+        )],
+    },
     News {
         version: "0.3.2",
         items: &[Item {
@@ -624,7 +632,7 @@ mod tests {
     #[test]
     fn an_update_tells_only_what_is_new() {
         assert_eq!(since("0.2.0").map(|n| n.version).last(), Some("0.3.0"));
-        assert_eq!(since("0.1.0").count(), 4);
+        assert_eq!(since("0.1.0").count(), 5);
         assert_eq!(since("0.3.0").map(|n| n.version).last(), Some("0.3.1"));
         assert_eq!(since(VERSION).count(), 0);
         assert_eq!(since("0.10.0").count(), 0);

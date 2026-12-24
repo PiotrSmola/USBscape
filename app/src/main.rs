@@ -246,6 +246,8 @@ struct App {
     warm: u8,
     /// When the last frame began.
     drawn: Instant,
+    /// How long that frame waited on purpose.
+    rested: Duration,
     /// The frame that may be seen first.
     reveal: u64,
     pinned: bool,
@@ -317,6 +319,7 @@ impl App {
             parking: true,
             warm: 0,
             drawn: Instant::now(),
+            rested: Duration::ZERO,
             reveal: 0,
             pinned: false,
             quit: false,
@@ -943,8 +946,15 @@ impl App {
             ctx.send_viewport_cmd(Cmd::Focus)
         }
     }
+    /// Learn how long the last frame took, to choose the glass for it. Waiting
+    /// for a fast screen is no sign of a slow computer.
+    fn took(&mut self, seconds: f32) {
+        let work = (seconds - self.rested.as_secs_f32()).max(0.);
+        self.frame_ms = self.frame_ms * 0.95 + work * 1000. * 0.05
+    }
     /// Wait until it is worth drawing again, see `stride`.
     fn rest(&mut self) {
+        let start = Instant::now();
         // The first picture of a panel is never late.
         if !self.parked
             && !platform::covered()
@@ -956,6 +966,7 @@ impl App {
             std::thread::sleep(gap.saturating_sub(self.drawn.elapsed()));
         }
         self.drawn = Instant::now();
+        self.rested = self.drawn - start;
     }
     /// Put the waiting panel next to the tray icon. False if it has to be drawn
     /// in another size first.
@@ -1184,7 +1195,7 @@ impl eframe::App for View {
         if let Some(s) = frame.info().cpu_usage {
             // Creating the first pipelines says nothing about later frames.
             if ctx.cumulative_frame_nr() > 5 {
-                app.frame_ms = app.frame_ms * 0.95 + s * 1000. * 0.05
+                app.took(s)
             }
         }
         app.rest();

@@ -122,7 +122,7 @@ The test machine has no graphics card, so moving glass is drawn by the processor
 
 ## What has been tested
 
-- **Automated** – 65 unit and UI tests. The UI tests find controls by the names that screen readers get and click them, in both languages. CI builds and tests on Windows, Linux and macOS.
+- **Automated** – 66 unit and UI tests. The UI tests find controls by the names that screen readers get and click them, in both languages. CI builds and tests on Windows, Linux and macOS.
 - **On a Windows runner** – a script clicks through the finished app, takes screenshots, and installs and removes the installer.
 - **Not yet** – a systematic check with real USB devices, a Thunderbolt or USB4 dock, the load on an ordinary graphics card and display scaling of 125–200%. These are the parts most likely to need fixes.
 
