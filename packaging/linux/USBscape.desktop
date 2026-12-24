@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=USBscape
+GenericName=USB inspector
+GenericName[pl]=Podgląd USB
+Comment=See USB devices, find slow ports and cables, test drives and peripherals
+Comment[pl]=Zobacz urządzenia USB, znajdź wolne porty i kable, przetestuj nośniki i peryferia
+Exec=usbscape
+Icon=usbscape
+Terminal=false
+Categories=System;HardwareSettings;
+Keywords=usb;port;cable;speed;benchmark;mouse;keyboard;microphone;headphones;kabel;prędkość;mysz;klawiatura;
+StartupWMClass=USBscape

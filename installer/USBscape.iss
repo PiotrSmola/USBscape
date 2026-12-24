@@ -27,12 +27,14 @@ SetupIconFile=..\app\assets\usbscape.ico
 WizardStyle=modern
 ; Take the language of Windows, ask only when it is neither of the two.
 ShowLanguageDialog=auto
+; The folder has the name of the program, there is nothing to warn about.
+DirExistsWarning=no
 ; The code below closes the program, which also works while it sits in the tray.
 CloseApplications=no
 
 [Languages]
-Name: "en"; MessagesFile: "compiler:Default.isl"
-Name: "pl"; MessagesFile: "compiler:Languages\Polish.isl"
+Name: "en"; MessagesFile: "compiler:Default.isl"; LicenseFile: "..\dist\LICENSE"; InfoAfterFile: "..\dist\README.txt"
+Name: "pl"; MessagesFile: "compiler:Languages\Polish.isl"; LicenseFile: "..\dist\LICENSE"; InfoAfterFile: "..\dist\CZYTAJ.txt"
 
 [CustomMessages]
 en.Update=Update
@@ -54,16 +56,18 @@ pl.Running=USBscape nadal działa. Zakończ go z menu ikony na pasku zadań i sp
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [InstallDelete]
-; Pictures of the manual were PNG files up to 0.1.0.
-Type: files; Name: "{app}\docs\*.png"
+; Up to 0.3.3 the pages for programmers came along.
+Type: files; Name: "{app}\README.md"
+Type: filesandordirs; Name: "{app}\docs"
 
 [Files]
 Source: "..\dist\USBscape.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\OFL.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\README.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\CZYTAJ.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{userprograms}\USBscape"; Filename: "{app}\USBscape.exe"
@@ -119,10 +123,11 @@ begin
   Result := Result + NewLine + CustomMessage('KeepMemo');
 end;
 
-{ The question about shortcuts was answered by the first installation. }
+{ Shortcuts, licence and readme belong to the first installation. }
 function ShouldSkipPage(Page: Integer): Boolean;
 begin
-  Result := (Page = wpSelectTasks) and (Installed <> '');
+  Result := (Installed <> '') and
+    ((Page = wpSelectTasks) or (Page = wpLicense) or (Page = wpInfoAfter));
 end;
 
 procedure CurPageChanged(Page: Integer);

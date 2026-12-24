@@ -13,6 +13,7 @@ rm -rf dist
 mkdir -p dist setup
 cp "target/winrel/$target/release/usbscape.exe" dist/USBscape.exe
 cp "target/winrel/$target/release/usbscape-cli.exe" dist/
-cp -r LICENSE app/assets/OFL.txt README.md CHANGELOG.md docs dist/
+packaging/readme.sh dist x86_64-pc-windows-msvc
+cp CHANGELOG.md dist/
 ${ISCC:?command that runs ISCC.exe} "/DVersion=$version" installer/USBscape.iss
 (cd setup && sha256sum "USBscape-Setup-$version-x64.exe" | tee SHA256SUMS)

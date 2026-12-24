@@ -1,0 +1,45 @@
+name: Something is wrong
+description: A device, a speed or a piece of advice is wrong, or the program misbehaves
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: And what did you expect instead? A picture of the window helps a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to repeat it
+      placeholder: |
+        1. Plug the drive into the front port
+        2. Open Tests
+  - type: input
+    id: version
+    attributes:
+      label: Version of USBscape
+      description: In Settings, next to Program
+      placeholder: 0.4.0
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows 11, Windows 10, Linux, macOS]
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Computer and device
+      description: The motherboard or laptop, the device, and what is between them, such as a hub or a dock
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: >
+        Settings, Save a report. The file holds device identifiers, volume names and possibly
+        serial numbers. Read it before you attach it here, everyone can download it.

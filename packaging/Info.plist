@@ -9,6 +9,10 @@
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>CFBundleIconFile</key><string>usbscape</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>USBscape records a few seconds when you start the microphone test. The recording stays in memory and is never saved.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSRemovableVolumesUsageDescription</key>
   <string>USBscape needs access to the selected removable volume to run a test you confirm.</string>

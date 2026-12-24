@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.github.PiotrSmola.USBscape</id>
+  <name>USBscape</name>
+  <summary>See USB devices and find slow ports and cables</summary>
+  <summary xml:lang="pl">Zobacz urządzenia USB i znajdź wolne porty i kable</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="com.github.piotrsmola"><name>Piotr Smoła</name></developer>
+  <description>
+    <p>USBscape draws every port, cable and device, says in plain words what runs slower than it could, and tests drives, cables, mice, keyboards, microphones and headphones.</p>
+    <p xml:lang="pl">USBscape rysuje każdy port, kabel i urządzenie, mówi zwykłymi słowami, co działa wolniej, niż mogłoby, i testuje nośniki, kable, myszy, klawiatury, mikrofony i słuchawki.</p>
+  </description>
+  <launchable type="desktop-id">USBscape.desktop</launchable>
+  <url type="homepage">https://github.com/PiotrSmola/ProjektBezNazwy2</url>
+  <url type="bugtracker">https://github.com/PiotrSmola/ProjektBezNazwy2/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="{version}" date="{date}"/></releases>
+</component>
