@@ -24,7 +24,7 @@ To samo okno całkiem bez szkła potrzebuje tu ok. 15 ms, panel ok. 10 ms. Na pr
 - **Pamięć nie ucieka.** Po 15 otwarciach panelu zostaje 11 MB pamięci prywatnej, tyle samo co po pierwszym.
 - **Nowy wygląd kosztuje kilka–kilkanaście MB** przy otwartym oknie i 1,6 MB w pliku exe. W pliku to dokładnie obrazki urządzeń, w pamięci zapewne też głównie one.
 - **Nieruchome okno nie rysuje.** Zużycie 1–1,3% rdzenia przy szkle to podglądanie pulpitu pod oknem, bez szkła jest 0%.
-- **Ruch jest najdroższy.** Film pod szkłem lub ruch myszy zajmuje tu 1,6–1,8 rdzenia, przed zmianą podobnie. Podgląd pulpitu ma już limit ok. 33 klatek na sekundę.
+- **Ruch jest najdroższy.** Film pod szkłem lub ruch myszy zajmuje tu 1,6–1,8 rdzenia, przed zmianą podobnie. Podgląd pulpitu miał wtedy limit ok. 33 klatek na sekundę. Od wersji 0.3.2 to najwyżej 20 dla panelu i 10 dla okna, które stoi w miejscu.
 
 ## Procesor, w procentach jednego rdzenia
 

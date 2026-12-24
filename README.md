@@ -87,14 +87,14 @@ Release build on a GitHub Actions Windows machine, before Thunderbolt support wa
 
 In the tray the program uses no processor time, but it keeps the panel ready so that it opens at once. That takes about 125 MB, as Task Manager showed on one Windows 11 computer; most of it probably belongs to the graphics driver.
 
-The test machine has no graphics card, so moving glass is drawn by the processor there and takes more than one core. The [full report (PL)](docs/zuzycie-zasobow.md) has those numbers, the method and its limits.
+The test machine has no graphics card, so moving glass is drawn by the processor there and takes more than one core. The [full report (PL)](docs/zuzycie-zasobow.md) has those numbers, the method and its limits. Version 0.3.2 needs about half the time per picture when the mouse moves over the map, measured the same way without a graphics card.
 
 ## Architecture highlights
 
 - **A map from the system's own data** – SetupAPI and hub IOCTLs on Windows, sysfs on Linux, IOKit on macOS. All of them produce one `Capture`, which can be saved and replayed on another computer.
 - **Advice as plain functions** – the rules read a snapshot and return findings, so they are tested without hardware.
 - **Honest unknowns** – a speed that the system does not report is shown as unknown.
-- **Glass on the GPU** – WGSL shaders blur and refract what lies under each pane. A window where nothing changes is not redrawn, and glass whose background stays the same is reused.
+- **Glass on the GPU** – WGSL shaders blur and refract what lies under each pane. A window where nothing changes is not redrawn, and glass whose background stays the same is reused. It runs on the graphics card of the main screen, at around 60 pictures a second even on faster screens.
 - **Quiet in the tray** – the panel waits off the screen and draws only when the devices change.
 - **Careful with drives** – a test never starts by itself, writes only new files in its own folder and deletes them afterwards. Raw access is read-only and asks you to type the device's name.
 - **Pictures from code** – devices and sockets are modelled in a Blender script, [`art/render.py`](art/render.py).
@@ -122,9 +122,9 @@ The test machine has no graphics card, so moving glass is drawn by the processor
 
 ## What has been tested
 
-- **Automated** – 63 unit and UI tests. The UI tests find controls by the names that screen readers get and click them, in both languages. CI builds and tests on Windows, Linux and macOS.
+- **Automated** – 65 unit and UI tests. The UI tests find controls by the names that screen readers get and click them, in both languages. CI builds and tests on Windows, Linux and macOS.
 - **On a Windows runner** – a script clicks through the finished app, takes screenshots, and installs and removes the installer.
-- **Not yet** – a systematic check with real USB devices, a Thunderbolt or USB4 dock, an ordinary graphics card and display scaling of 125–200%. These are the parts most likely to need fixes.
+- **Not yet** – a systematic check with real USB devices, a Thunderbolt or USB4 dock, the load on an ordinary graphics card and display scaling of 125–200%. These are the parts most likely to need fixes.
 
 ## Build
 
@@ -146,7 +146,7 @@ cargo test --locked --workspace
 
 The version lives only in `Cargo.toml`. Raise it, and describe it in `CHANGELOG.md`, for every package that others get. `packaging/windows-cross.sh` builds the Windows installer on Linux.
 
-Pushing a tag that matches the version, such as `v0.2.0`, builds every package and leaves a draft release to review.
+Pushing a tag that matches the version, such as `v0.3.2`, builds every package and leaves a draft release to review.
 
 ## Privacy
 
@@ -177,6 +177,8 @@ More in the [reference](docs/reference.md).
 | Test history | Settings |
 | --- | --- |
 | ![Results of earlier tests](docs/images/history.webp) | ![Settings with the transparency slider and the port layout](docs/images/settings.webp) |
+
+![The tour. A cable runs from the explanation to the port assistant](docs/images/tour.webp)
 
 <p align="center"><img src="docs/images/notification.webp" width="360" alt="Notification about a USB stick that is slower than it can be"></p>
 
