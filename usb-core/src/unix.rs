@@ -16,6 +16,8 @@ struct Block {
     owner: String,
     disk: String,
     mounts: Vec<Volume>,
+    /// Partitions that are not mounted.
+    parts: Vec<Partition>,
     protected: bool,
 }
 fn speed(s: Option<nusb::Speed>) -> Speed {
@@ -89,6 +91,7 @@ fn info(d: &DeviceInfo, blocks: &[Block]) -> Device {
     {
         id.disks.extend(b.mounts.iter().map(|m| m.disk));
         id.volumes.extend(b.mounts.iter().cloned());
+        id.parts.extend(b.parts.iter().cloned());
     }
     dev.id = id;
     dev
@@ -210,6 +213,11 @@ pub fn details(port: &Port) -> Result<Details, u32> {
         .and_then(|d| d.id.facts.clone())
         .ok_or(1)
 }
+/// Free and total bytes.
+pub fn free_space(drive: &str) -> Option<[u64; 2]> {
+    let stats = fs2::statvfs(drive).ok()?;
+    Some([stats.available_space(), stats.total_space()])
+}
 pub fn volume_info(drive: &str) -> io::Result<Volume> {
     os::blocks()?
         .into_iter()
@@ -285,6 +293,8 @@ mod tests {
     }
     #[test]
     fn system_is_never_an_eligible_target() {
+        assert!(free_space("/").is_some_and(|v| v[0] <= v[1]));
+        assert!(free_space("/no/such/drive").is_none());
         assert!(!volume_info("/").is_ok_and(|v| !v.system))
     }
 }

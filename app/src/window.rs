@@ -239,7 +239,9 @@ impl App {
         match self.page {
             Page::Map => self.map_glass(under, r, busy),
             // The consent sheet needs the same scene as the lens on the chart.
-            Page::Bench if !busy => self.bench_glass(under, r, busy),
+            Page::Bench if !busy && self.bench.mode == Mode::Drive => {
+                self.bench_glass(under, r, busy)
+            }
             _ => {}
         }
         self.toolbar(under, r, &nav);
@@ -262,7 +264,7 @@ impl App {
         let (l, ctx) = (self.lang, ui.ctx());
         let names = [
             (Page::Map, l.t("Map", "Mapa")),
-            (Page::Bench, l.t("Speed test", "Test prędkości")),
+            (Page::Bench, l.t("Tests", "Testy")),
             (Page::History, l.t("History", "Historia")),
             (Page::Settings, l.t("Settings", "Ustawienia")),
         ];

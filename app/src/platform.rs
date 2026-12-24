@@ -3,6 +3,10 @@
 mod ffi;
 #[cfg(windows)]
 pub use ffi::*;
+#[cfg(windows)]
+mod raw;
+#[cfg(windows)]
+pub use raw::Listener;
 
 #[cfg(unix)]
 mod desktop {
@@ -27,9 +31,7 @@ mod desktop {
     pub fn unpark() -> bool {
         true
     }
-    pub fn hertz() -> Option<u32> {
-        None
-    }
+    pub use crate::pump::screen::hertz;
     pub fn lost() -> bool {
         false
     }
@@ -110,6 +112,27 @@ mod desktop {
         } else {
             "/sys/bus/usb/devices"
         }))
+    }
+    /// What the kernel says about one device, as files. macOS has no page for a
+    /// single one, but its overview lists all of them.
+    pub fn properties(node: &str) {
+        let path = std::path::Path::new("/sys/bus/usb/devices").join(node);
+        if cfg!(target_os = "linux") && !node.contains('/') && path.is_dir() {
+            open(path.as_os_str())
+        } else {
+            manager()
+        }
+    }
+    pub fn double_click() -> Duration {
+        Duration::from_millis(500)
+    }
+    /// Other systems keep single devices from programs without special rights.
+    /// The window then counts what it receives itself.
+    pub struct Listener;
+    impl Listener {
+        pub fn start(_: std::sync::mpsc::Sender<crate::input::Tap>, _: Mail) -> Option<Self> {
+            None
+        }
     }
     pub fn reveal(path: &std::path::Path) {
         open(path.parent().unwrap_or(path).as_os_str())

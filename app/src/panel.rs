@@ -341,7 +341,7 @@ impl App {
         );
         let mut place = self.whereabouts(port, d);
         if let Some(v) = d.id.volumes.first() {
-            place += &format!(" · {} {}", l.t("free", "wolne"), l.size(v.free))
+            place += &format!(" · {}", v.fs)
         }
         cropped(
             &p,
@@ -370,6 +370,9 @@ impl App {
         );
         y += 60.;
         let drive = !d.id.volumes.is_empty();
+        if let Some(space) = d.id.space() {
+            y = self.room(&p, r, y - 8., "", space) + 4.;
+        }
         if let Some(t) = self.history.iter().find(|t| t.device == d.key()).cloned() {
             y = self.last_test(&p, r, y - 2., &t);
         } else {

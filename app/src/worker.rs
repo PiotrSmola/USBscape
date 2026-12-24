@@ -14,6 +14,8 @@ pub enum Request {
 pub enum Msg {
     Scan(Arc<Capture>, Arc<Snapshot>),
     Details(u64, String, Details),
+    /// Free bytes on drives where that changed.
+    Free(Vec<(String, u64)>),
     Progress(Progress),
     Finished(Result<Record, Failure>),
     Ejected(String),
@@ -43,15 +45,19 @@ impl Mail {
     pub fn send(&self, m: Msg) -> bool {
         let ok = self.tx.send(m).is_ok();
         crate::platform::wake();
-        self.poke();
+        self.window(|ctx| ctx.request_repaint());
         ok
     }
-    /// Redraw the open window.
+    /// Draw the open window once more. Egui answers a plain request with two
+    /// pictures, too many for something that comes many times a second.
     pub fn poke(&self) {
+        self.window(|ctx| ctx.request_repaint_after(Duration::from_millis(1)))
+    }
+    fn window(&self, tell: impl FnOnce(&Context)) {
         if let Ok(guard) = self.window.lock()
             && let Some(ctx) = guard.as_ref()
         {
-            ctx.request_repaint()
+            tell(ctx)
         }
     }
 }
@@ -80,12 +86,44 @@ pub fn spawn(mail: Mail, replay: Option<Capture>) -> Sender<Request> {
     let _ = tx.send(Request::Refresh);
     thread::spawn(move || {
         let mut generation = 0;
-        for request in rx {
+        // What every drive had left when it was last looked at.
+        let mut left: Vec<(String, [u64; 2])> = Vec::new();
+        loop {
+            let request = match rx.recv_timeout(Duration::from_secs(3)) {
+                Ok(r) => r,
+                Err(RecvTimeoutError::Timeout) => {
+                    let seen = mail.window.lock().is_ok_and(|w| w.is_some());
+                    if !seen || left.is_empty() {
+                        continue;
+                    }
+                    let mut news = Vec::new();
+                    for (drive, old) in &mut left {
+                        // Another size means that something else is mounted there.
+                        if let Some(now) = usb_core::free_space(drive)
+                            && now[1] == old[1]
+                            && now[0] != old[0]
+                        {
+                            *old = now;
+                            news.push((drive.clone(), now[0]))
+                        }
+                    }
+                    if !news.is_empty() && !mail.send(Msg::Free(news)) {
+                        break;
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            };
             let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
                 Request::Refresh => {
                     generation += 1;
                     let c = usb_core::capture();
                     let s = c.decode(generation);
+                    let drives = s.volumes();
+                    left = drives
+                        .iter()
+                        .map(|v| (v.2.drive.clone(), [v.2.free, v.2.total]))
+                        .collect();
                     Msg::Scan(Arc::new(c), Arc::new(s))
                 }
                 Request::Details(g, p) => {

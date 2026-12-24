@@ -689,7 +689,10 @@ impl App {
             }
             // The cable ends in the device itself.
             device(&q, d, at(*to + vec2(33., -1.)), 74. * z);
-            let line = at(*to + vec2(72., -9.));
+            // A drive has a third line, for its free space.
+            let space = d.id.space();
+            let up = if space.is_some() { 7. } else { 0. };
+            let line = at(*to + vec2(72., -9. - up));
             let tail: Vec<&str> =
                 d.id.volumes
                     .iter()
@@ -712,9 +715,18 @@ impl App {
                 cropped(&q, at, &tail, size(14.), 90. * z, false, pal.sub);
             }
             let c = if bad { pal.warn } else { pal.sub };
-            let line = at(*to + vec2(72., 9.));
+            let line = at(*to + vec2(72., 9. - up * 1.15));
             let room = (ITEM.x - 82.) * z;
             cropped(&q, line, &self.state(d), size(12.5), room, false, c);
+            if let Some(space) = space {
+                let line = at(*to + vec2(72., 16.));
+                let bar = rect(line.x, line.y - 2.5 * z, 56. * z, 5. * z);
+                fullness(&q, bar, space, pal);
+                let s = format!("{} {}", l.t("free", "wolne"), l.size(space[0]));
+                let room = room - 64. * z;
+                let line = line + vec2(64. * z, 0.);
+                cropped(&q, line, &s, size(12.), room, false, pal.sub);
+            }
         }
         for (c, body) in notes {
             let Some(advice) = target(c.port) else {

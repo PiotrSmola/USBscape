@@ -153,6 +153,7 @@ pub(super) fn port_count(d: &DeviceInfo) -> u8 {
 }
 pub(super) fn enrich(d: &DeviceInfo, dev: &mut Device, id: &mut Identity, facts: &mut Details) {
     let p = d.sysfs_path();
+    id.node = p.file_name().unwrap_or_default().to_string_lossy().into();
     let descriptors = fs::read(p.join("descriptors")).unwrap_or_default();
     if let Some(header) = descriptors.get(..18) {
         dev.descriptor = header.to_vec();
@@ -200,13 +201,30 @@ fn protected(path: &str) -> bool {
         .iter()
         .any(|base| path.starts_with(base))
 }
+/// Partitions with content that is not mounted anywhere.
+fn unopened(disk: &Value) -> Vec<Partition> {
+    fn used(part: &Value) -> bool {
+        list(&part["mountpoints"]).any(Value::is_string) || list(&part["children"]).any(used)
+    }
+    let whole = list(&disk["children"]).next().is_none();
+    let all = list(&disk["children"]).chain(whole.then_some(disk));
+    all.filter(|p| !used(p))
+        // An empty reader for cards is a disk of zero bytes.
+        .filter(|p| p["size"].as_u64().unwrap_or(0) > 0)
+        .map(|p| Partition {
+            fs: partition::spelled(attr(p, "fstype")).into(),
+            size: p["size"].as_u64().unwrap_or(0),
+            label: attr(p, "label").into(),
+        })
+        .collect()
+}
 pub(super) fn blocks() -> io::Result<Vec<Block>> {
     let output = Command::new("lsblk")
         .args([
             "--json",
             "--bytes",
             "--output",
-            "NAME,TYPE,TRAN,RO,FSTYPE,LABEL,UUID,MOUNTPOINTS,PATH,MAJ:MIN,LOG-SEC,SERIAL",
+            "NAME,TYPE,TRAN,RO,FSTYPE,LABEL,UUID,MOUNTPOINTS,PATH,MAJ:MIN,LOG-SEC,SERIAL,SIZE",
         ])
         .output()?;
     if !output.status.success() {
@@ -228,6 +246,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             owner: usb.to_string_lossy().into(),
             disk: attr(disk, "path").into(),
             mounts: vec![],
+            parts: vec![],
             protected: false,
         };
         for part in std::iter::once(disk).chain(list(&disk["children"])) {
@@ -257,10 +276,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
                     b.protected = true;
                     continue;
                 }
-                let fs = match attr(part, "fstype") {
-                    "vfat" => "FAT32",
-                    v => v,
-                };
+                let fs = partition::spelled(attr(part, "fstype"));
                 b.mounts.push(Volume {
                     drive: mount.into(),
                     guid: format!("{uuid}:{}:{}", attr(disk, "serial"), b.owner),
@@ -275,6 +291,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
                 });
             }
         }
+        b.parts = unopened(disk);
         for v in &mut b.mounts {
             v.system = b.protected
         }

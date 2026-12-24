@@ -13,9 +13,12 @@ serde_json.workspace = true
 eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"] }
 egui = "0.32.3"
 raw-window-handle = "0.6"
+winit = { version = "0.30", default-features = false }
+log = "0.4"
 bytemuck = "1"
 egui-wgpu = "0.32.3"
 wgpu = "25"
+cpal = "0.18.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -26,7 +29,7 @@ windows-sys = { workspace = true, features = [
  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
  "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader",
  "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Power", "Win32_Globalization",
- "Win32_System_Com", "Win32_UI_HiDpi"
+ "Win32_System_Com", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_Input"
 ] }
 
 [build-dependencies]

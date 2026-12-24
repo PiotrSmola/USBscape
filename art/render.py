@@ -485,6 +485,42 @@ def audio():
     slab((-0.52, -1.28, 0.03), (0.30, 0.14, 0.16), 0.05, RUBBER(), 0.04, (0, 0, -0.7))
 
 
+def microphone():
+    """A desktop condenser microphone: a mesh head in a yoke on a round foot."""
+    mesh = mat((0.16, 0.17, 0.19), 0.9, 0.36)
+    t = mesh.node_tree
+    where, dots, bump = (t.nodes.new(n) for n in ("ShaderNodeTexCoord", "ShaderNodeTexVoronoi", "ShaderNodeBump"))
+    dots.inputs["Scale"].default_value = 44
+    bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.75, 0.014
+    t.links.new(where.outputs["Object"], dots.inputs["Vector"])
+    t.links.new(dots.outputs["Distance"], bump.inputs["Height"])
+    t.links.new(bump.outputs[0], t.nodes["Principled BSDF"].inputs["Normal"])
+
+    def turned(profile, m):
+        """A solid of revolution through points of radius and height."""
+        z, r = curve([(i / (len(profile) - 1), p[1]) for i, p in enumerate(profile)]), \
+            curve([(i / (len(profile) - 1), p[0]) for i, p in enumerate(profile)])
+        surface(lambda u, v: (r(u) * np.cos(v * 2 * np.pi), r(u) * np.sin(v * 2 * np.pi), z(u)),
+                np.linspace(0, 1, 120), np.linspace(0, 1, 96), m)
+
+    turned([(0.0, 0.62), (0.30, 0.63), (0.40, 0.70), (0.43, 0.85), (0.43, 1.10), (0.43, 1.32)], MATTE())
+    cyl((0, 0, 1.345), 0.445, 0.07, ALU(), bevel=0.012)
+    cyl((0, 0, 1.392), 0.425, 0.03, LED((0.10, 0.55, 1.0)), bevel=0.004)
+    turned([(0.42, 1.40), (0.435, 1.62), (0.43, 1.86), (0.38, 2.06), (0.24, 2.20), (0.0, 2.25)], mesh)
+    face = (math.pi / 2, 0, 0)
+    cyl((0, -0.43, 1.05), 0.085, 0.06, ALU(), face, 0.012)
+    cyl((0, -0.425, 0.84), 0.028, 0.03, LED(), face, 0.004)
+    # The yoke: two arms that meet below the body.
+    cord([(-0.54, 0, 1.12), (-0.55, 0, 0.80), (-0.36, 0, 0.47), (0, 0, 0.40), (0.36, 0, 0.47), (0.55, 0, 0.80),
+          (0.54, 0, 1.12)], 0.048, SHELL())
+    for s_ in (-1, 1):
+        cyl((s_ * 0.53, 0, 1.12), 0.115, 0.10, ALU(), (0, math.pi / 2, 0), 0.02)
+    cyl((0, 0, 0.26), 0.06, 0.34, SHELL(), bevel=0.01)
+    cyl((0, 0, 0.06), 0.66, 0.12, MATTE(), bevel=0.045)
+    cyl((0, 0, 0.125), 0.20, 0.03, ALU(), bevel=0.01)
+    cord([(0, 0.30, 0.72), (0.05, 0.62, 0.42), (0.12, 0.92, 0.08), (0.62, 1.12, 0.04)], 0.036, RUBBER())
+
+
 def network():
     """A metal network adapter on a short cable."""
     o = slab((0, 0, 0.25), (0.98, 1.7, 0.5), 0.14, TITAN(), 0.045)
@@ -589,6 +625,7 @@ DEVICES = {
     "storage": (storage, 2.75, -30, 34), "disk": (disk, 2.95, -28, 36), "mouse": (mouse, 2.6, 36, 30),
     "keyboard": (keyboard, 3.4, -24, 42), "bluetooth": (bluetooth, 1.75, -30, 34),
     "gamepad": (gamepad, 2.65, -12, 54), "video": (video, 2.4, 24, 16), "audio": (audio, 2.85, 36, 14),
+    "microphone": (microphone, 2.75, 24, 12),
     "network": (network, 2.85, -36, 34), "serial": (serial, 2.8, -28, 38), "hub": (hub, 3.4, -20, 32),
     "phone": (phone, 2.85, -24, 10), "printer": (printer, 2.9, -28, 30), "other": (other, 2.45, -40, 34),
 }

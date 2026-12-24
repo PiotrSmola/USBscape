@@ -5,15 +5,17 @@ mod advice;
 #[cfg(windows)]
 mod ffi;
 mod kind;
+mod partition;
 mod thunderbolt;
 #[cfg(unix)]
 mod unix;
 pub use advice::Advice;
 #[cfg(windows)]
-pub use ffi::{capture, details, eject, holders, volume_info, watch};
+pub use ffi::{capture, details, eject, free_space, holders, volume_info, watch};
 pub use kind::Kind;
+pub use partition::Partition;
 #[cfg(unix)]
-pub use unix::{capture, details, eject, holders, volume_info, watch};
+pub use unix::{capture, details, eject, free_space, holders, volume_info, watch};
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Speed {
@@ -96,7 +98,18 @@ pub struct Identity {
     /// Class, subclass and protocol of each interface, where known.
     #[serde(default)]
     pub codes: Vec<[u8; 3]>,
+    /// The name of its folder in /sys/bus/usb/devices on Linux.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node: String,
+    /// Windows made a recording or a playback device of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hears: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plays: bool,
     pub volumes: Vec<Volume>,
+    /// The rest of the disk, which this system does not open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Partition>,
     pub disks: Vec<u32>,
 }
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
@@ -110,6 +123,17 @@ pub struct Device {
     pub status: u32,
     pub descriptor: Vec<u8>,
     pub hub: Option<Hub>,
+}
+impl Identity {
+    /// Free and total bytes of all volumes together. Volumes that share one
+    /// container report the same numbers and count once.
+    pub fn space(&self) -> Option<[u64; 2]> {
+        let mut all: Vec<_> = self.volumes.iter().map(|v| [v.free, v.total]).collect();
+        all.sort_unstable();
+        all.dedup();
+        let sum = |i: usize| all.iter().map(|v| v[i]).sum::<u64>();
+        Some([sum(0), sum(1)]).filter(|v| v[1] > 0)
+    }
 }
 impl Device {
     pub fn hardware_id(&self) -> String {
@@ -184,6 +208,14 @@ pub struct Hub {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chip: Option<(u16, u16)>,
 }
+/// The device instance behind the path of a hub:
+/// `\\.\USB#ROOT_HUB30#4&2A&0&0#{…}` is `USB\ROOT_HUB30\4&2A&0&0`.
+pub fn hub_instance(path: &str) -> Option<String> {
+    let name = path.trim_start_matches(['\\', '.', '?']);
+    let id = name.rsplit_once("#{").map_or(name, |(id, _)| id);
+    let parts: Vec<_> = id.split('#').collect();
+    (parts.len() == 3 && !parts.contains(&"")).then(|| parts.join("\\"))
+}
 /// USB controllers inside chips made only for USB4 sockets: ASMedia ASM4242,
 /// Intel Maple Ridge and Barlow Ridge. Processors with USB4 are left out, since
 /// a board does not have to wire it to every socket.
@@ -236,6 +268,88 @@ impl Snapshot {
     }
     pub fn find(&self, key: &str) -> Option<&Port> {
         self.ports().into_iter().find(|p| p.key == key)
+    }
+    /// Ports that can be the other half of the same socket: on the same hub, not
+    /// paired by the firmware, and one of the two is fast.
+    pub fn halves(&self, key: &str) -> Vec<&Port> {
+        let whole = |p: &Port| p.companion.is_some() || p.internal;
+        let find = |h: &&Hub| h.ports.iter().any(|p| p.key == key);
+        let Some(hub) = self.hubs().into_iter().find(find) else {
+            return vec![];
+        };
+        let own = hub.ports.iter().find(|p| p.key == key);
+        let Some(own) = own.filter(|p| !whole(p)) else {
+            return vec![];
+        };
+        let other = |p: &&Port| !whole(p) && p.usb3 != own.usb3;
+        hub.ports.iter().filter(other).collect()
+    }
+    fn hubs(&self) -> Vec<&Hub> {
+        let inner = |p: &&'_ Port| p.device.as_ref().is_some_and(|d| d.hub.is_some());
+        let ports = self.ports().into_iter().filter(inner);
+        let inner = ports.filter_map(|p| p.device.as_ref()?.hub.as_ref());
+        self.roots.iter().chain(inner).collect()
+    }
+    /// Make one socket of two halves that a person knows to belong together.
+    /// False if they cannot be, for example with a device in each.
+    pub fn unite(&mut self, one: &str, two: &str) -> bool {
+        if !self.halves(one).iter().any(|p| p.key == two) {
+            return false;
+        }
+        fn within<'a>(hub: &'a mut Hub, key: &str) -> Option<&'a mut Hub> {
+            if hub.ports.iter().any(|p| p.key == key) {
+                return Some(hub);
+            }
+            let mut inner = hub.ports.iter_mut();
+            inner.find_map(|p| within(p.device.as_mut()?.hub.as_mut()?, key))
+        }
+        let Some(hub) = self.roots.iter_mut().find_map(|h| within(h, one)) else {
+            return false;
+        };
+        let at = |hub: &Hub, key: &str| hub.ports.iter().position(|p| p.key == key);
+        let (Some(i), Some(j)) = (at(hub, one), at(hub, two)) else {
+            return false;
+        };
+        let (i, j) = (i.min(j), i.max(j));
+        let b = hub.ports.remove(j);
+        let a = hub.ports.remove(i);
+        let usb4 = a.usb4 || b.usb4;
+        // As with pairs from the firmware, the lower number owns the key.
+        let (a, b) = if a.number < b.number { (a, b) } else { (b, a) };
+        match join(a, b) {
+            Ok(mut p) => {
+                p.usb4 = usb4;
+                p.unpaired = false;
+                hub.ports.insert(i, p);
+                // Without a fast half left over the other slow ports are slow.
+                let alone = |p: &Port| p.companion.is_none() && !p.internal;
+                if !hub.ports.iter().any(|p| p.usb3 && alone(p)) {
+                    hub.ports.iter_mut().for_each(|p| p.unpaired = false)
+                }
+                true
+            }
+            Err(pair) => {
+                hub.ports.insert(i, pair.0);
+                hub.ports.insert(j, pair.1);
+                false
+            }
+        }
+    }
+    /// Free space changes without anything being plugged in.
+    pub fn set_free(&mut self, drive: &str, free: u64) {
+        fn walk(h: &mut Hub, drive: &str, free: u64) {
+            for d in h.ports.iter_mut().filter_map(|p| p.device.as_mut()) {
+                for v in d.id.volumes.iter_mut().filter(|v| v.drive == drive) {
+                    v.free = free
+                }
+                if let Some(h) = &mut d.hub {
+                    walk(h, drive, free)
+                }
+            }
+        }
+        for h in &mut self.roots {
+            walk(h, drive, free)
+        }
     }
     pub fn volumes(&self) -> Vec<(&Port, &Device, &Volume)> {
         self.ports()
@@ -790,6 +904,73 @@ mod tests {
         // Nothing fast is left over, so the slow one is really slow.
         let p = decode("", vec![port(1, true, 0), port(6, false, 1)]);
         assert!(!p[1].unpaired);
+    }
+    #[test]
+    fn a_person_can_pair_what_the_firmware_did_not() {
+        let port = |number, usb3, unpaired| Port {
+            key: format!("k{number}"),
+            number,
+            usb3,
+            unpaired,
+            ..Default::default()
+        };
+        let snap = |ports| {
+            let inner = Hub {
+                ports,
+                ..Default::default()
+            };
+            let mut outer = port(1, true, false);
+            outer.companion = Some(9);
+            outer.device = Some(Device {
+                hub: Some(inner),
+                ..Default::default()
+            });
+            Snapshot {
+                roots: vec![Hub {
+                    ports: vec![outer],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        };
+        let mut s = snap(vec![
+            port(2, false, true),
+            port(3, false, true),
+            port(7, true, false),
+        ]);
+        let keys = |s: &Snapshot, key| {
+            let v = s.halves(key);
+            v.iter().map(|p| p.key.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&s, "k2"), ["k7"]);
+        assert_eq!(keys(&s, "k7"), ["k2", "k3"]);
+        assert!(keys(&s, "k1").is_empty() && keys(&s, "?").is_empty());
+        assert!(!s.unite("k2", "k3") && !s.unite("k1", "k2"));
+        assert!(s.unite("k7", "k3"));
+        let p = s.find("k3").unwrap();
+        assert_eq!((p.usb3, p.unpaired, p.companion), (true, false, Some(7)));
+        assert!(s.find("k7").is_none());
+        // No fast half is left, so this one is just slow.
+        assert!(!s.find("k2").unwrap().unpaired && keys(&s, "k2").is_empty());
+        // One device in each: these are two sockets after all.
+        let mut full = [port(2, false, true), port(7, true, false)];
+        for p in &mut full {
+            p.device = Some(Device::default())
+        }
+        let mut s = snap(full.into());
+        assert!(!s.unite("k2", "k7"));
+        let numbers: Vec<_> = s.ports().iter().map(|p| p.number).collect();
+        assert_eq!(numbers, [1, 2, 7]);
+    }
+    #[test]
+    fn hubs_can_be_named_to_windows() {
+        let path = r"\\.\USB#ROOT_HUB30#4&2A&0&0#{f18a0e88-c30c-11d0-8815-00a0c906bed8}";
+        assert_eq!(
+            hub_instance(path).as_deref(),
+            Some(r"USB\ROOT_HUB30\4&2A&0&0")
+        );
+        assert_eq!(hub_instance("PCI1"), None);
+        assert_eq!(hub_instance("USB##x"), None);
     }
     #[test]
     fn companion_stable_across_speed_and_replay() {

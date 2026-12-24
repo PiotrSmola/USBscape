@@ -71,6 +71,33 @@ fn collect_media(node: &Value, parent: u64, map: &mut HashMap<String, u64>) {
         collect_media(child, loc, map)
     }
 }
+/// Partitions that no mounted volume lies on.
+fn unopened(disk: &Value, opened: &[String]) -> Vec<Partition> {
+    let kind = |v: &Value| match string(v, "Content") {
+        "Apple_APFS" => "APFS",
+        "Apple_HFS" | "Apple_HFSX" => "HFS+",
+        "Windows_NTFS" => "NTFS",
+        "Windows_FAT_32" | "DOS_FAT_32" => "FAT32",
+        "Windows_FAT_16" | "DOS_FAT_16" => "FAT16",
+        "EFI" => "EFI",
+        "Linux_Swap" | "Linux Swap" => "swap",
+        "Linux_LVM" => "LVM",
+        s if s.starts_with("Linux") => "Linux",
+        // diskutil knows some kinds only by their number.
+        s if s.starts_with("0FC63DAF") => "Linux",
+        s if s.starts_with("CA7D7CCB") => "LUKS",
+        _ => "",
+    };
+    children(disk, "Partitions")
+        .filter(|p| string(p, "MountPoint").is_empty())
+        .filter(|p| !opened.iter().any(|o| o == string(p, "DeviceIdentifier")))
+        .map(|p| Partition {
+            fs: kind(p).into(),
+            size: number(p, "Size").unwrap_or(0),
+            label: string(p, "VolumeName").into(),
+        })
+        .collect()
+}
 pub(super) fn blocks() -> io::Result<Vec<Block>> {
     let tree = query(
         "/usr/sbin/ioreg",
@@ -84,6 +111,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         return Ok(vec![]);
     }
     let mut result = HashMap::new();
+    let mut opened = Vec::new();
     for entry in std::fs::read_dir("/Volumes")?.flatten() {
         let path = entry.path();
         if path.is_symlink() || !path.is_dir() {
@@ -115,6 +143,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         let Some(loc) = locations.get(&name).or_else(|| locations.get(part)) else {
             continue;
         };
+        opened.push(part.to_owned());
         let uuid = string(&d, "VolumeUUID");
         if uuid.is_empty() {
             continue;
@@ -124,6 +153,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             owner: loc.to_string(),
             disk: name,
             mounts: vec![],
+            parts: vec![],
             protected: false,
         });
         b.mounts.push(Volume {
@@ -144,6 +174,28 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             sector: number(&d, "DeviceBlockSize").unwrap_or(512) as _,
             system: false,
         });
+    }
+    let list = query(
+        "/usr/sbin/diskutil",
+        &["list", "-plist", "external", "physical"],
+    );
+    for disk in list
+        .iter()
+        .flat_map(|l| children(l, "AllDisksAndPartitions"))
+    {
+        let name = string(disk, "DeviceIdentifier").to_owned();
+        let parts = unopened(disk, &opened);
+        let Some(loc) = locations.get(&name).filter(|_| !parts.is_empty()) else {
+            continue;
+        };
+        let b = result.entry(name.clone()).or_insert_with(|| Block {
+            owner: loc.to_string(),
+            disk: name,
+            mounts: vec![],
+            parts: vec![],
+            protected: false,
+        });
+        b.parts = parts
     }
     Ok(result.into_values().collect())
 }

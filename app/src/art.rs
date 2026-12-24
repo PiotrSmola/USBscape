@@ -17,7 +17,7 @@ macro_rules! art {
         const ALL: &[&str] = &[$($name),*];
     };
 }
-art!("storage" "disk" "mouse" "keyboard" "gamepad" "video" "audio" "network" "bluetooth"
+art!("storage" "disk" "mouse" "keyboard" "gamepad" "video" "audio" "microphone" "network" "bluetooth"
     "serial" "hub" "phone" "printer" "port-a" "port-a3" "port-a-plug" "port-c"
     "port-c3" "port-c-plug");
 
@@ -82,8 +82,15 @@ pub fn forget(ctx: &Context) {
 }
 /// A device as an object.
 pub fn device(p: &Painter, d: &Device, c: Pos2, width: f32) {
-    let name = match d.kind() {
-        Kind::Storage if icons::of(d) == icons::Icon::Disk => "disk",
+    if icons::of(d) == icons::Icon::Disk {
+        put(p, "disk", c, width, Color32::WHITE)
+    } else {
+        kind(p, d.kind(), c, width)
+    }
+}
+/// The usual look of such a device.
+pub fn kind(p: &Painter, kind: Kind, c: Pos2, width: f32) {
+    let name = match kind {
         Kind::Storage => "storage",
         Kind::Hub => "hub",
         Kind::Mouse => "mouse",
@@ -91,6 +98,7 @@ pub fn device(p: &Painter, d: &Device, c: Pos2, width: f32) {
         Kind::Gamepad => "gamepad",
         Kind::Camera => "video",
         Kind::Audio => "audio",
+        Kind::Microphone => "microphone",
         Kind::Network => "network",
         Kind::Bluetooth => "bluetooth",
         Kind::Serial => "serial",
@@ -99,7 +107,10 @@ pub fn device(p: &Painter, d: &Device, c: Pos2, width: f32) {
         Kind::Other => "other",
     };
     // Tall things would look bigger than long ones of the same width.
-    let tall = matches!(name, "audio" | "phone" | "gamepad" | "bluetooth" | "video");
+    let tall = matches!(
+        name,
+        "audio" | "microphone" | "phone" | "gamepad" | "bluetooth" | "video"
+    );
     let width = width * if tall { 0.82 } else { 1. };
     put(p, name, c, width, Color32::WHITE);
 }

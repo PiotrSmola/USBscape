@@ -25,6 +25,7 @@ use windows_sys::{
             Memory::{GetProcessHeap, HeapCompact},
             Power::*,
             Registry::*,
+            SystemInformation::GetSystemDirectoryW,
             Threading::{
                 CreateEventW, CreateMutexW, GetCurrentProcess, INFINITE, SetEvent,
                 SetProcessWorkingSetSize,
@@ -194,6 +195,36 @@ pub fn manager() {
             SW_SHOWNORMAL,
         );
     }
+}
+/// The properties of one device, the same window that Device Manager opens.
+pub fn properties(instance: &str) {
+    if instance.contains(['"', '\0']) {
+        return;
+    }
+    unsafe {
+        // The full path, so that no other file of this name can be started.
+        let mut dir = [0; 260];
+        let n = GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as _) as usize;
+        let Some(dir) = dir.get(..n).filter(|d| !d.is_empty()) else {
+            return;
+        };
+        let file = wide(&format!("{}\\rundll32.exe", String::from_utf16_lossy(dir)));
+        let what = wide(&format!(
+            "devmgr.dll,DeviceProperties_RunDLL /DeviceID \"{instance}\""
+        ));
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            file.as_ptr(),
+            what.as_ptr(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+/// The longest pause between two clicks that Windows takes for a double click.
+pub fn double_click() -> Duration {
+    Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
 }
 /// Screen rectangle of the panel or toast, and what part of it is visible.
 struct Spot {

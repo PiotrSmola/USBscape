@@ -99,7 +99,7 @@ impl App {
     }
     /// The drive came back, presumably on another cable.
     pub fn cable_scan<'a>(&mut self, keys: impl Iterator<Item = &'a String>) {
-        if !self.bench.cables || self.surface != Some(Surface::Window) {
+        if self.bench.mode != Mode::Cable || self.surface != Some(Surface::Window) {
             return;
         }
         let snap = self.snap.clone();

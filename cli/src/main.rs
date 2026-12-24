@@ -126,15 +126,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "drives" => {
             for (p, d, v) in s.volumes() {
                 let (free, total) = (v.free as f64 / 1e9, v.total as f64 / 1e9);
+                let used = 100. - 100. * free / total.max(0.001);
                 writeln!(
                     out,
-                    "{}  {}  {}  {free:.1} of {total:.1} GB free  {}  {}",
+                    "{}  {}  {}  {free:.1} of {total:.1} GB free, {used:.0}% used  {}  {}",
                     v.drive,
                     d.id.name,
                     v.fs,
                     d.speed.label(),
                     socket(p)
                 )?;
+            }
+            for (p, d) in s
+                .ports()
+                .iter()
+                .filter_map(|p| Some((p, p.device.as_ref()?)))
+            {
+                for part in &d.id.parts {
+                    let fs = if part.fs.is_empty() { "?" } else { &part.fs };
+                    let size = part.size as f64 / 1e9;
+                    writeln!(
+                        out,
+                        "-  {}  {fs}  {size:.1} GB, not opened  {}",
+                        d.id.name,
+                        socket(p)
+                    )?;
+                }
             }
         }
         "advice" => advice(&mut out, &s)?,

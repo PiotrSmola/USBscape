@@ -1,16 +1,20 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod art;
+mod audio;
 mod bench;
 mod cable;
 mod demo;
 mod export;
+mod gear;
 mod glass;
 mod history;
 mod icons;
+mod input;
 mod inspector;
 mod map;
 mod panel;
 mod platform;
+mod pump;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -153,11 +157,18 @@ struct Consent {
     typed: String,
     checked: bool,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Mode {
+    #[default]
+    Drive,
+    Cable,
+    Gear,
+}
 #[derive(Default)]
 struct Bench {
     target: String,
     profile: Profile,
-    cables: bool,
+    mode: Mode,
     consent: Option<Consent>,
     active: Option<(TestTarget, Arc<AtomicBool>)>,
     samples: Vec<Sample>,
@@ -224,6 +235,9 @@ struct App {
     case: bool,
     bench: Bench,
     cable: cable::State,
+    gear: gear::State,
+    /// The list of ports to join with the chosen one is open.
+    joining: bool,
     req: Sender<Request>,
     mail: Mail,
     inbox: Receiver<Msg>,
@@ -260,6 +274,7 @@ struct App {
     notice: Option<Notice>,
     toast: Option<Toast>,
     plot: Option<bench::Plot>,
+    needs: Rc<RefCell<pump::Needs>>,
     recent: String,
     tour: Option<tour::Tour>,
     /// Changes since this version are on show.
@@ -304,6 +319,8 @@ impl App {
             case: false,
             bench: Bench::default(),
             cable: cable::State::default(),
+            gear: gear::State::default(),
+            joining: false,
             req,
             mail,
             inbox,
@@ -330,6 +347,7 @@ impl App {
             notice: None,
             toast: None,
             plot: None,
+            needs: Rc::default(),
             recent: String::new(),
             tour: None,
             news: None,
@@ -387,6 +405,7 @@ impl App {
     fn select(&mut self, key: &str) {
         if self.select != key {
             self.technical = self.settings.expert;
+            self.joining = false;
         }
         self.map.reveal = true;
         self.select = key.into();
@@ -464,7 +483,73 @@ impl App {
             u8::from(!self.advice.is_empty())
         }
     }
-    fn scanned(&mut self, capture: Arc<Capture>, snap: Arc<Snapshot>) {
+    /// Make one socket of the ports that the owner of the computer joined.
+    fn unite(&self, snap: &mut Arc<Snapshot>) {
+        for (key, label) in &self.labels {
+            if let Some(other) = &label.pair {
+                Arc::make_mut(snap).unite(key, other);
+            }
+        }
+    }
+    /// Join two ports to one socket, or with None split them again.
+    fn pair(&mut self, one: &str, two: Option<&str>) {
+        let number = |k: &str| self.snap.find(k).map(|p| p.number);
+        // The lower number owns the key, as with pairs from the firmware.
+        let (own, other) = match two {
+            Some(two) if number(two) < number(one) => (two, Some(one)),
+            _ => (one, two),
+        };
+        let mut label = self.labels.get(own).cloned().unwrap_or_default();
+        label.pair = other.map(str::to_owned);
+        if let Some(name) = other.and_then(|k| self.labels.get(k)).map(|l| &l.name)
+            && label.name.is_empty()
+        {
+            label.name = name.clone()
+        }
+        let (own, other) = (own.to_owned(), other.map(str::to_owned));
+        self.label_port(&own, label);
+        self.joining = false;
+        let Some(capture) = self.capture.clone() else {
+            return;
+        };
+        let mut snap = Arc::new(capture.decode(self.snap.generation));
+        self.unite(&mut snap);
+        self.snap = snap;
+        // They are stored by port, and the devices may have another one now.
+        self.details.clear();
+        self.facts();
+        self.enrich();
+        self.ask_fast();
+        if other.is_some_and(|k| k == self.select) || self.snap.find(&self.select).is_none() {
+            self.select.clear()
+        }
+        self.select(&own);
+        let ports: HashSet<_> = self.snap.ports().iter().map(|p| p.key.clone()).collect();
+        self.map.seen.retain(|k, _| ports.contains(k));
+    }
+    /// Unix reads details during the scan.
+    fn facts(&mut self) {
+        for p in self.snap.ports() {
+            if let Some(f) = p.device.as_ref().and_then(|d| d.id.facts.as_ref()) {
+                self.details.insert(p.key.clone(), f.clone());
+            }
+        }
+    }
+    /// Details of devices that the port assistant needs to know better.
+    fn ask_fast(&self) {
+        for p in self.snap.ports() {
+            let Some(d) = &p.device else { continue };
+            let hungry = d.hub.as_ref().is_some_and(|h| h.bus_powered);
+            if d.speed >= usb_core::Speed::Super {
+                self.ask_details(&p.key)
+            }
+            for child in d.hub.iter().filter(|_| hungry).flat_map(|h| &h.ports) {
+                self.ask_details(&child.key)
+            }
+        }
+    }
+    fn scanned(&mut self, capture: Arc<Capture>, mut snap: Arc<Snapshot>) {
+        self.unite(&mut snap);
         let first = self.snap.generation == 0;
         let old = std::mem::replace(&mut self.snap, snap);
         let diff = self.snap.diff(&old);
@@ -472,12 +557,7 @@ impl App {
         for k in diff.added.iter().chain(&diff.removed).chain(&diff.changed) {
             self.details.remove(k);
         }
-        for p in self.snap.ports() {
-            // Unix reads details during the scan.
-            if let Some(f) = p.device.as_ref().and_then(|d| d.id.facts.as_ref()) {
-                self.details.insert(p.key.clone(), f.clone());
-            }
-        }
+        self.facts();
         self.enrich();
         if first {
             self.map.fit = true;
@@ -490,17 +570,7 @@ impl App {
                 }
             }
         }
-        let snap = self.snap.clone();
-        for p in snap.ports() {
-            let Some(d) = &p.device else { continue };
-            let hungry = d.hub.as_ref().is_some_and(|h| h.bus_powered);
-            if d.speed >= usb_core::Speed::Super {
-                self.ask_details(&p.key)
-            }
-            for child in d.hub.iter().filter(|_| hungry).flat_map(|h| &h.ports) {
-                self.ask_details(&child.key)
-            }
-        }
+        self.ask_fast();
         let gone = self
             .snap
             .find(&self.select)
@@ -651,6 +721,12 @@ impl App {
         let l = self.lang;
         match msg {
             Msg::Scan(c, s) => self.scanned(c, s),
+            Msg::Free(all) => {
+                let snap = Arc::make_mut(&mut self.snap);
+                for (drive, free) in all {
+                    snap.set_free(&drive, free)
+                }
+            }
             Msg::Details(g, k, d) => {
                 if g == self.snap.generation {
                     self.details.insert(k, d);
@@ -790,7 +866,7 @@ impl App {
             self.bench.result = None;
             self.bench.error = None;
         }
-        self.bench.cables = false;
+        self.bench.mode = Mode::Drive;
         self.open_window(Page::Bench);
     }
     fn can_eject(&self, d: &usb_core::Device) -> bool {
@@ -924,6 +1000,7 @@ impl App {
         if let Ok(mut w) = self.mail.window.lock() {
             *w = Some(cc.egui_ctx.clone())
         }
+        self.needs.borrow_mut().ctx = Some(cc.egui_ctx.clone());
         if self.parked {
             self.effects = platform::effects()
         } else {
@@ -996,6 +1073,7 @@ impl App {
         self.surface = None;
         self.pinned = false;
         self.bench.consent = None;
+        self.gear.close();
         self.closed = Some(Instant::now());
     }
     /// Draw the panel once although nobody sees it.
@@ -1019,6 +1097,7 @@ impl App {
         if let Ok(mut w) = self.mail.window.lock() {
             *w = None
         }
+        self.needs.take();
         self.engine = None;
         self.behind = None;
         self.place = None;
@@ -1129,6 +1208,7 @@ impl App {
             }
             self.focused |= focus;
         }
+        self.gear_tick(ctx);
         self.follow();
         self.dress(ctx);
         egui::CentralPanel::default()
@@ -1138,9 +1218,21 @@ impl App {
                 Some(Surface::Toast) => self.toast_view(ui),
                 _ => self.window(ui),
             });
+        self.attend();
         // While a slider is dragged there is nothing worth saving yet.
         if !ctx.input(|i| i.pointer.any_down()) {
             self.commit()
+        }
+    }
+    /// Say which moves of the pointer matter now, see `pump`.
+    fn attend(&self) {
+        let mut needs = self.needs.borrow_mut();
+        let feel = self.testing() && self.gear.feels();
+        needs.reports = feel;
+        needs.all = feel || self.map.lens && self.page == Page::Map;
+        needs.places.clear();
+        if self.page == Page::Bench {
+            needs.places.extend(self.plot.as_ref().map(|p| p.area))
         }
     }
     /// Light or dark.
@@ -1206,6 +1298,9 @@ impl eframe::App for View {
             }
             ctx.request_repaint()
         }
+    }
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        self.0.borrow_mut().gear_hook(ctx, raw)
     }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         self.0.borrow().pal.paper.to_normalized_gamma_f32()
@@ -1390,6 +1485,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
     let mut gpu = None;
     let mut failed = false;
+    let needs = app.borrow().needs.clone();
+    let mut events = pump::events()?;
     loop {
         let Some(surface) = app.borrow_mut().next(&mut gpu) else {
             return Ok(());
@@ -1425,8 +1522,8 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
         };
         app.borrow_mut().place = place;
         let shared = app.clone();
-        let result = eframe::run_native(
-            "USBscape",
+        let result = pump::show(
+            &mut events,
             options,
             Box::new(move |cc| {
                 let mut app = shared.borrow_mut();
@@ -1435,6 +1532,7 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
                 drop(app);
                 Ok(Box::new(View(shared)))
             }),
+            needs.clone(),
         );
         platform::close();
         let mut app = app.borrow_mut();

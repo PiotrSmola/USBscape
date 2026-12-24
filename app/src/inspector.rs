@@ -65,11 +65,19 @@ impl App {
             self.technical = true
         }
         let mut bottom = foot - 26.;
-        if drive {
-            let name = l.t("Test speed", "Testuj prędkość");
+        let gear = gear::Test::of(d.kind()).filter(|_| !d.failed());
+        if drive || gear.is_some() {
+            let name = match drive {
+                true => l.t("Test speed", "Testuj prędkość"),
+                false => l.t("Test this device", "Przetestuj urządzenie"),
+            };
             let area = rect(r.left(), foot - 74., r.width(), 46.);
             if primary(ui, "test", area, name, pal) {
-                self.open_test(&port.key)
+                if drive {
+                    self.open_test(&port.key)
+                } else {
+                    self.open_gear(&port.key)
+                }
             }
             if self.can_eject(d) {
                 let name = l.t("Eject safely", "Wysuń bezpiecznie");
@@ -122,27 +130,38 @@ impl App {
             y += 70.;
             let many = d.id.volumes.len() > 1;
             for v in &d.id.volumes {
-                // How full the drive is.
+                let label = match v.label.as_str() {
+                    "" if many => &v.drive,
+                    s => s,
+                };
+                y = self.room(&p, r, y, label, [v.free, v.total]);
+                // The exact numbers, for whoever counts bytes.
                 let used = v.total.saturating_sub(v.free);
-                let part = used as f64 / v.total.max(1) as f64;
-                let area = rect(r.left(), y + 22., r.width(), 9.);
-                let mut name = format!("{} {}", l.size(v.free), l.t("free", "wolnego"));
-                if many || !v.label.is_empty() {
-                    let label = if v.label.is_empty() {
-                        &v.drive
-                    } else {
-                        &v.label
-                    };
-                    name = format!("{label}: {name}");
-                }
-                let of = format!("{} {} {}", l.t("of", "z"), l.size(v.total), v.fs);
-                let w = right(&p, pos2(r.right(), y + 9.), &of, 13., false, pal.sub);
-                let room = r.width() - w - 10.;
-                cropped(&p, pos2(r.left(), y + 9.), &name, 13.5, room, true, pal.ink);
-                vial(&p, area, part as f32, pal.ink.gamma_multiply(0.75), pal);
-                y += 42.;
+                let part = 100. * used as f64 / v.total.max(1) as f64;
+                let s = format!("{} {}, {part:.0}%", l.t("used", "zajęte"), l.size(used));
+                let exact = format!("{} B", l.thousands(v.free));
+                let w = right(&p, pos2(r.right(), y), &exact, 12., false, pal.sub);
+                let left = pos2(r.left(), y);
+                cropped(&p, left, &s, 12., r.width() - w - 10., false, pal.sub);
+                y += 20.;
             }
             let mut rows = Vec::new();
+            let mut systems: Vec<_> = d.id.volumes.iter().map(|v| v.fs.as_str()).collect();
+            systems.dedup();
+            if !systems.is_empty() {
+                rows.push((l.t("File system", "System plików"), systems.join(", ")));
+            }
+            for part in &d.id.parts {
+                let name = match part.fs.as_str() {
+                    "" => l.t("unknown", "nieznany"),
+                    s => s,
+                };
+                let title = match part.label.as_str() {
+                    "" => l.t("Partition not opened", "Partycja nieotwarta"),
+                    s => s,
+                };
+                rows.push((title, format!("{name}, {}", l.size(part.size))));
+            }
             if let Some(com) = d.serial_port() {
                 rows.push((l.t("Serial port", "Port szeregowy"), com.into()));
             }
@@ -168,8 +187,34 @@ impl App {
                 y = self.last_test(&p, r, y + 8., t);
             }
             y = self.name_port(ui, r, y + 8., port);
+            y = self.join_port(ui, r, y, port);
+            if let Some(node) = self.node(d) {
+                let s = if cfg!(windows) {
+                    l.t("Open in Device Manager", "Otwórz w Menedżerze urządzeń")
+                } else {
+                    l.t("Open its system folder", "Otwórz folder systemowy")
+                };
+                if link(ui, "manage", pos2(r.left(), y + 10.), s, pal.ink).clicked() {
+                    platform::properties(node)
+                }
+                y += 30.;
+            }
             y - r.top()
         });
+    }
+    /// How much is left on a drive, with a bar for how full it is.
+    pub fn room(&self, p: &Painter, r: Rect, y: f32, label: &str, space: [u64; 2]) -> f32 {
+        let (l, pal) = (self.lang, self.pal);
+        let mut name = format!("{} {}", l.size(space[0]), l.t("free", "wolnego"));
+        if !label.is_empty() {
+            name = format!("{label}: {name}");
+        }
+        let of = format!("{} {}", l.t("of", "z"), l.size(space[1]));
+        let w = right(p, pos2(r.right(), y + 9.), &of, 13., false, pal.sub);
+        let room = r.width() - w - 10.;
+        cropped(p, pos2(r.left(), y + 9.), &name, 13.5, room, true, pal.ink);
+        fullness(p, rect(r.left(), y + 22., r.width(), 9.), space, pal);
+        y + 42.
     }
     /// Two large numbers from the latest test.
     pub fn last_test(&self, p: &Painter, r: Rect, mut y: f32, t: &Record) -> f32 {
@@ -226,7 +271,86 @@ impl App {
         }
         y + 56.
     }
+    /// What the system calls this device, when it has a page of its own.
+    fn node<'a>(&self, d: &'a Device) -> Option<&'a str> {
+        let node = if cfg!(windows) {
+            &d.id.instance
+        } else {
+            &d.id.node
+        };
+        Some(node.as_str()).filter(|n| !n.is_empty() && !self.replay)
+    }
+    /// Some boards do not say which two ports are one socket. Their owner can.
+    fn join_port(&mut self, ui: &mut Ui, r: Rect, mut y: f32, port: &Port) -> f32 {
+        let (l, pal) = (self.lang, self.pal);
+        let p = ui.painter().clone();
+        let pair = self.labels.get(&port.key).and_then(|l| l.pair.as_ref());
+        if let Some(n) = port.companion.filter(|_| pair.is_some()) {
+            let s = match l.0 {
+                true => format!("Połączony z portem {n}."),
+                false => format!("Joined with port {n}."),
+            };
+            let w = text(&p, pos2(r.left(), y + 10.), &s, 13., false, pal.sub);
+            let at = pos2(r.left() + w + 12., y + 10.);
+            if link(ui, "split", at, l.t("Split", "Rozdziel"), pal.ink).clicked() {
+                self.pair(&port.key, None)
+            }
+            return y + 32.;
+        }
+        let snap = self.snap.clone();
+        let mut all = snap.halves(&port.key);
+        // Two devices cannot be in one socket.
+        all.retain(|p| port.device.is_none() || p.device.is_none());
+        if all.is_empty() {
+            return y;
+        }
+        let name = if self.joining {
+            l.t("Leave it as it is", "Zostaw tak, jak jest")
+        } else {
+            l.t("Join with another port", "Połącz z innym portem")
+        };
+        if link(ui, "join", pos2(r.left(), y + 10.), name, pal.ink).clicked() {
+            self.joining = !self.joining
+        }
+        y += 28.;
+        if !self.joining {
+            return y;
+        }
+        let s = l.t(
+            "One fast socket can show up as two ports, one for USB 2 and one for USB 3. To find the other half, plug a USB 3 stick into this socket and then something slow, like a mouse. The ports they appear in belong together.",
+            "Jedno szybkie gniazdo potrafi być widoczne jako dwa porty, osobno dla USB 2 i USB 3. Żeby znaleźć drugą połowę, wepnij w to gniazdo pendrive USB 3, a potem coś wolnego, na przykład myszkę. Porty, w których się pojawią, to jedno gniazdo.",
+        );
+        y += para(&p, pos2(r.left(), y), s, 12.5, false, r.width(), pal.sub) + 8.;
+        let used = |p: &Port| self.log.iter().find(|e| e.port == p.key);
+        all.sort_by_key(|p| std::cmp::Reverse(used(p).map(|e| e.timestamp)));
+        let rows: Vec<_> = all
+            .iter()
+            .map(|p| {
+                let kind = if p.usb3 { "USB 3" } else { "USB 2" };
+                let what = match (&p.device, used(p)) {
+                    (Some(d), _) => d.id.name.clone(),
+                    (_, Some(e)) => format!("{}, {}", e.name, l.when(e.timestamp)),
+                    _ => l.t("free", "wolny").into(),
+                };
+                let name = self.port_name(p);
+                (p.key.clone(), name, format!("{kind}, {what}"))
+            })
+            .collect();
+        for (key, name, note) in rows {
+            let area = rect(r.left() - 8., y, r.width() + 8., 46.);
+            let id = ("half", &key);
+            if choice(ui, id, area, area, false, [&name, &note], pal.sub, pal) {
+                self.pair(&port.key, Some(&key));
+                return y;
+            }
+            y += 48.;
+        }
+        y + 6.
+    }
     fn socket(&mut self, ui: &mut Ui, r: Rect, port: &Port) {
+        scroll(ui, "socket", r, |ui, r| self.free(ui, r, port))
+    }
+    fn free(&mut self, ui: &mut Ui, r: Rect, port: &Port) -> f32 {
         let (l, pal) = (self.lang, self.pal);
         let p = ui.painter().clone();
         let kind = if self.oval(port) { "USB-C" } else { "USB-A" };
@@ -303,15 +427,25 @@ impl App {
             ) + 14.;
         }
         y = self.name_port(ui, r, y, port);
+        y = self.join_port(ui, r, y, port);
+        let hub = usb_core::hub_instance(&port.hub_path);
+        if let Some(hub) = hub.filter(|_| cfg!(windows) && !self.replay) {
+            let s = l.t("Its hub in Device Manager", "Hub w Menedżerze urządzeń");
+            if link(ui, "manage", pos2(r.left(), y + 10.), s, pal.ink).clicked() {
+                platform::properties(&hub)
+            }
+            y += 30.;
+        }
         if self.settings.expert {
             y += 10.;
             if let Some(n) = port.companion {
                 let k = l.t("Second half of the socket", "Druga połowa gniazda");
                 y = row(&p, r, y, k, &n.to_string(), pal);
             }
-            para(
+            y += 8.;
+            y += para(
                 &p,
-                pos2(r.left(), y + 8.),
+                pos2(r.left(), y),
                 &port.key,
                 11.5,
                 false,
@@ -319,6 +453,7 @@ impl App {
                 pal.faint,
             );
         }
+        y + 16. - r.top()
     }
     fn technical(&mut self, ui: &mut Ui, r: Rect, port: &Port, d: &Device) {
         let (l, pal) = (self.lang, self.pal);
@@ -333,7 +468,10 @@ impl App {
             l.t("System info", "Informacje systemowe")
         };
         if link_right(ui, "manager", pos2(r.right(), foot), name, pal.ink).clicked() {
-            platform::manager()
+            match self.node(d) {
+                Some(node) => platform::properties(node),
+                None => platform::manager(),
+            }
         }
         let area = Rect::from_min_max(r.min, pos2(r.right(), foot - 24.));
         let facts = self.details.get(&port.key).cloned().unwrap_or_default();

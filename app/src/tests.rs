@@ -87,6 +87,7 @@ impl Rig {
         let view = input.viewports.entry(input.viewport_id).or_default();
         view.native_pixels_per_point = Some(self.scale);
         view.inner_rect = Some(Rect::from_min_size(self.at, self.size));
+        self.app.gear_hook(&self.ctx, &mut input);
         let out = self.ctx.run(input, |ctx| self.app.frame(ctx));
         if let Some(s) = &self.state {
             let mut r = s.renderer.write();
@@ -171,9 +172,9 @@ fn every_page_fits_and_answers_in_both_languages() {
             let mut rig = Rig::new(pl, size);
             let screen = Rect::from_min_size(Pos2::ZERO, size);
             for name in if pl {
-                ["Test prędkości", "Historia", "Ustawienia", "Mapa"]
+                ["Testy", "Historia", "Ustawienia", "Mapa"]
             } else {
-                ["Speed test", "History", "Settings", "Map"]
+                ["Tests", "History", "Settings", "Map"]
             } {
                 rig.click(name);
                 rig.settle();
@@ -229,9 +230,28 @@ fn a_confirmation_never_carries_over_to_another_visit() {
     assert!(rig.app.bench.consent.is_none());
 }
 #[test]
+fn free_space_follows_the_drive() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    let drive = rig.app.snap.volumes()[0].2.clone();
+    let other = rig.app.snap.volumes()[1].2.free;
+    rig.app
+        .receive(Msg::Free(vec![(drive.drive.clone(), 1234)]));
+    let all = rig.app.snap.volumes();
+    assert_eq!((all[0].2.free, all[1].2.free), (1234, other));
+    let mut id = all[0].1.id.clone();
+    assert_eq!(id.space(), Some([1234, drive.total]));
+    // Two volumes in one container share their space.
+    id.volumes.push(id.volumes[0].clone());
+    assert_eq!(id.space(), Some([1234, drive.total]));
+    id.volumes[1].free = 10;
+    assert_eq!(id.space(), Some([1244, 2 * drive.total]));
+    id.volumes.clear();
+    assert_eq!(id.space(), None);
+}
+#[test]
 fn search_keeps_the_focus_while_the_page_changes() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
-    rig.click("Speed test");
+    rig.click("Tests");
     rig.settle();
     // Inside the field on every system. Windows has window buttons beside it.
     rig.click_at(pos2(1230., 32.));
@@ -369,7 +389,7 @@ fn assistant_leads_to_the_device_and_language_changes_at_once() {
     rig.click("Ustawienia");
     rig.click("English");
     rig.settle();
-    assert!(rig.find("Speed test").is_some());
+    assert!(rig.find("Tests").is_some());
 }
 #[test]
 fn panel_and_toast_open_the_window() {
@@ -419,9 +439,116 @@ fn a_replay_never_touches_a_drive() {
     rig.app.demo = false;
     let d = rig.app.snap.volumes()[0].1.clone();
     assert!(!rig.app.can_eject(&d));
-    rig.click("Speed test");
+    rig.click("Tests");
     rig.settle();
     assert!(rig.find("Start test").is_none() && rig.find("Test again").is_none());
+}
+#[test]
+fn peripherals_have_their_own_tests() {
+    for pl in [false, true] {
+        for size in [vec2(960., 620.), vec2(1440., 900.)] {
+            for view in 0..6 {
+                let mut rig = Rig::new(pl, size);
+                gear_at(&mut rig, view);
+                rig.settle();
+                assert!(rig.shapes.len() > 60, "{view}");
+                assert!(rig.app.testing());
+                rig.app.page = Page::Map;
+                rig.frame(vec![]);
+                // Nothing goes on listening on another page.
+                assert!(rig.app.gear.sound.is_none());
+                assert_eq!(rig.app.gear.input.pace.total, 0);
+            }
+        }
+    }
+}
+#[test]
+fn the_mouse_test_counts_what_the_window_gets() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    let port = rig.app.snap.ports().iter().find_map(|p| {
+        let kind = p.device.as_ref()?.kind();
+        (kind == usb_core::Kind::Mouse).then(|| p.key.clone())
+    });
+    rig.app.select(&port.unwrap());
+    rig.settle();
+    rig.click("Test this device");
+    rig.frames(3, vec![]);
+    assert!(rig.app.testing() && rig.app.gear.test == gear::Test::Mouse);
+    for _ in 0..8 {
+        let moves = vec![Event::MouseMoved(vec2(3., 1.)); 8];
+        rig.frame(moves);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    assert_eq!(rig.app.gear.input.pace.total, 64);
+    rig.click("Start over");
+    assert_eq!(rig.app.gear.input.pace.total, 0);
+    rig.click("Clicks");
+    rig.click("Click here");
+    rig.click("Click here");
+    let b = &rig.app.gear.input.clicks.buttons[0];
+    assert_eq!((b.clicks, b.down), (2, false));
+}
+#[test]
+fn keys_under_test_do_not_steer_the_program() {
+    let mut rig = Rig::new(true, vec2(1440., 900.));
+    rig.app.page = Page::Bench;
+    rig.frames(2, vec![]);
+    rig.click("Peryferia");
+    rig.click("Klawiatura");
+    let chosen = rig.app.select.clone();
+    rig.key(egui::Key::Escape);
+    rig.key(egui::Key::A);
+    assert_eq!(rig.app.select, chosen);
+    assert!(rig.app.search.is_empty());
+    let seen = &rig.app.gear.input.keys.seen;
+    assert!(seen.contains(&1) && seen.contains(&0x1e));
+    // Holding Escape leads out.
+    rig.frame(vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+    rig.app.gear.input.keys.escape = Instant::now().checked_sub(Duration::from_secs(2));
+    rig.frames(2, vec![]);
+    assert!(!rig.app.testing());
+}
+#[test]
+fn two_ports_can_be_joined_and_split() {
+    let mut rig = Rig::new(false, vec2(1440., 900.));
+    let keys = |r: &Rig| {
+        let all = r.app.snap.ports();
+        all.iter().map(|p| p.key.clone()).collect::<Vec<_>>()
+    };
+    let before = keys(&rig);
+    // A free fast port, and the slow one that the mouse is in.
+    rig.app.select("PCI1#USB(5)");
+    rig.settle();
+    rig.click("Join with another port");
+    rig.settle();
+    // The same name is on the map, further left.
+    let row = rig.nodes.iter().filter(|n| n.0 == "Port 1, back");
+    let row = row.max_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    rig.click_at(row.unwrap().1.center());
+    rig.settle();
+    assert_eq!(rig.app.select, "PCI1#USB(1)");
+    assert!(!keys(&rig).contains(&"PCI1#USB(5)".to_owned()));
+    let port = rig.app.snap.find("PCI1#USB(1)").unwrap();
+    assert!(port.usb3 && port.device.is_some() && port.companion == Some(5));
+    // It lasts over scans and is not an event.
+    let events = rig.app.log.len();
+    let c = rig.app.capture.clone().unwrap();
+    let snap = Arc::new(c.decode(7));
+    rig.app.receive(Msg::Scan(c, snap));
+    assert_eq!(
+        (rig.app.log.len(), keys(&rig).len()),
+        (events, before.len() - 1)
+    );
+    rig.settle();
+    rig.click("Split");
+    rig.settle();
+    assert_eq!(keys(&rig), before);
 }
 #[test]
 fn removing_target_cancels_pending_consent() {
@@ -485,7 +612,7 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 28] = [
+    let views: [(&str, Vec2, Prepare); 37] = [
         ("map", vec2(1440., 900.), |_| {}),
         ("map-slow", vec2(1440., 900.), |r| {
             let slow = r.app.advice[0].subject().to_owned();
@@ -541,7 +668,23 @@ fn render_every_view() {
         }),
         ("cables", vec2(1440., 900.), |r| {
             r.say("Test speed", "Testuj prędkość");
-            r.say("Compare cables", "Porównaj kable");
+            r.say("Cables", "Kable");
+        }),
+        ("gear-mouse", vec2(1440., 900.), |r| gear_at(r, 0)),
+        ("gear-clicks", vec2(1440., 900.), |r| gear_at(r, 1)),
+        ("gear-reaction", vec2(1440., 900.), |r| gear_at(r, 2)),
+        ("gear-keyboard", vec2(1440., 900.), |r| gear_at(r, 3)),
+        ("gear-microphone", vec2(1440., 900.), |r| gear_at(r, 4)),
+        ("gear-headphones", vec2(1440., 900.), |r| gear_at(r, 5)),
+        ("gear-small", vec2(960., 620.), |r| gear_at(r, 0)),
+        ("gear-dark", vec2(1440., 900.), |r| {
+            r.app.settings.theme = Theme::Dark;
+            gear_at(r, 3)
+        }),
+        ("join", vec2(1440., 900.), |r| {
+            r.app.select("PCI1#USB(5)");
+            r.frames(3, vec![]);
+            r.say("Join with another port", "Połącz z innym portem")
         }),
         ("history", vec2(1440., 900.), |r| r.app.page = Page::History),
         ("connections", vec2(1440., 900.), |r| {
@@ -692,7 +835,7 @@ fn cost_of_a_frame() {
         rig.settle();
         let [w, h] = [size.x as u32, size.y as u32];
         let view = offscreen(&state, w, h).create_view(&Default::default());
-        let (mut below, mut last) = (Duration::ZERO, Duration::ZERO);
+        let (mut below, mut work, mut last) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         let mut turns = [0; 4];
         const N: usize = 24;
         for i in 0..N + 4 {
@@ -707,11 +850,18 @@ fn cost_of_a_frame() {
             let mut encoder = state.device.create_command_encoder(&Default::default());
             let shapes = std::mem::take(&mut rig.shapes);
             let paper = rig.app.pal.paper;
+            // The part that no graphics card takes over.
+            let scale = rig.ctx.pixels_per_point();
+            let mesh = rig.ctx.tessellate(shapes.clone(), scale);
+            std::hint::black_box(mesh);
+            let turned = middle.elapsed();
+            let middle = Instant::now();
             paint_to(&state, &rig.ctx, &mut encoder, &view, [w, h], shapes, paper);
             state.queue.submit([encoder.finish()]);
             state.device.poll(wgpu::PollType::Wait).unwrap();
             if i >= 4 {
-                below += middle - start;
+                below += middle - start - turned;
+                work += turned;
                 last += middle.elapsed()
             }
         }
@@ -719,10 +869,116 @@ fn cost_of_a_frame() {
         let now = rig.app.engine.as_ref().unwrap().turns();
         let drawn: Vec<_> = now.iter().zip(turns).map(|(a, b)| a - b).collect();
         println!(
-            "{name}: scenes {:.1} + window {:.1} ms, scenes drawn {drawn:?} of {N}",
+            "{name}: scenes {:.1} + window {:.1} ms, {:.1} of it on the processor in any case, scenes drawn {drawn:?} of {N}",
             ms(below),
-            ms(last)
+            ms(last),
+            ms(work)
         );
+    }
+}
+/// The tests of peripherals in the middle of their work.
+fn gear_at(rig: &mut Rig, view: usize) {
+    use {gear::View, input::*};
+    rig.app.page = Page::Bench;
+    rig.app.bench.mode = Mode::Gear;
+    if view > 2 {
+        rig.frames(2, vec![]);
+        let names = [
+            ("Keyboard", "Klawiatura"),
+            ("Microphone", "Mikrofon"),
+            ("Headphones", "Słuchawki"),
+        ];
+        rig.say(names[view - 3].0, names[view - 3].1);
+    }
+    rig.frames(2, vec![]);
+    let limit = Duration::from_millis(500);
+    // Drawing takes a while, and the mouse should still move in the picture.
+    let late = Duration::from_secs(if view == 0 { 5 } else { 0 });
+    let start = Instant::now() - Duration::from_secs(9) + late;
+    let ms = Duration::from_millis(1);
+    let g = &mut rig.app.gear;
+    let mut say = |at: Duration, what| {
+        let from = None;
+        let at = start + at;
+        g.input.take(Tap { at, from, what }, limit, true)
+    };
+    match view {
+        0 => {
+            for i in 0..9490_u32 {
+                // A hand slows down at times, and then some reports are empty.
+                if i / 100 % 9 == 7 && i % 3 != 0 {
+                    continue;
+                }
+                let a = i as f32 * 0.021;
+                let by = [a.cos() * 5., a.sin() * 3.4 + 0.3];
+                say(ms * i, What::Move(by))
+            }
+        }
+        1 => {
+            g.view = View::Clicks;
+            for at in [100, 900, 1080, 2100, 2290, 3300, 3460, 4500, 4610, 4622] {
+                say(ms * at, What::Button(0, true));
+                say(
+                    ms * (at + if at == 4610 { 5 } else { 60 }),
+                    What::Button(0, false),
+                )
+            }
+            say(ms * 5000, What::Button(1, true));
+            say(ms * 5080, What::Button(1, false));
+            for i in 0..7 {
+                say(ms * (5100 + i), What::Wheel(i % 3 == 0))
+            }
+        }
+        2 => {
+            g.view = View::React;
+            g.react.times = [231, 214, 252, 198, 226].map(|t| ms * t).into()
+        }
+        3 => {
+            let held = [0x2a, 0x11, 0x1e, 0x39, 0x13, 0x1d, 0xe04d];
+            for c in (1..0x40).chain([0x47, 0x48, 0xe048]) {
+                say(ms * u32::from(c) * 40, What::Key(c, true));
+                say(ms * (u32::from(c) * 40 + 30), What::Key(c, false))
+            }
+            for (i, c) in held.into_iter().enumerate() {
+                say(ms * (4000 + i as u32 * 20), What::Key(c, true))
+            }
+        }
+        _ => {
+            let end = |name: &str, records, first, channels| audio::End {
+                id: name.into(),
+                name: name.into(),
+                records,
+                first,
+                rate: 48_000,
+                channels,
+            };
+            let l = rig.app.lang;
+            let usb = l.t("Microphone (USB)", "Mikrofon (USB)");
+            let cam = l.t("Microphone (webcam)", "Mikrofon (kamera)");
+            let ears = l.t("Headphones (USB)", "Słuchawki (USB)");
+            let box_ = l.t("Speakers", "Głośniki");
+            let mut b = g.sound.as_ref().unwrap().board();
+            b.ends = Some(vec![
+                end(usb, true, true, 1),
+                end(cam, true, false, 2),
+                end(ears, false, true, 2),
+                end(box_, false, false, 2),
+            ]);
+            if view == 5 {
+                b.doing = audio::Doing::Tone;
+                return;
+            }
+            b.rate = 48_000;
+            b.take = (0..48_000 * 7)
+                .map(|i| {
+                    let t = i as f32 / 48_000.;
+                    // Words with pauses between them.
+                    let word = (t * 2.3).sin().max(0.) * (0.4 + 0.6 * (t * 17.).sin().abs());
+                    let gap = f32::from(u8::from(t % 2.4 < 1.7));
+                    (t * 1500.).sin() * word * gap * 0.55 + (t * 9000.).sin() * 0.0016
+                })
+                .collect();
+        }
     }
 }
 fn tour_at(rig: &mut Rig, step: usize) {

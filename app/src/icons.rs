@@ -23,6 +23,7 @@ pub enum Icon {
     Image,
     Table,
     Trash,
+    Check,
     /// A drive in a case of its own, as opposed to a stick.
     Disk,
     Device(Kind),
@@ -164,6 +165,7 @@ fn parts(icon: Icon) -> &'static [Part] {
             Line(&[(4., 14.), (20., 14.)]),
             Dot(16.5, 16.5, 0.9),
         ],
+        Icon::Check => &[Line(&[(4.5, 12.5), (10., 18.), (19.5, 6.5)])],
         Icon::Trash => &[
             Line(&[(4., 7.), (20., 7.)]),
             Line(&[(9., 7.), (9., 4.), (15., 4.), (15., 7.)]),
@@ -211,6 +213,20 @@ fn parts(icon: Icon) -> &'static [Part] {
                 ]),
                 Box(3., 14., 4.5, 6.5, 1.8),
                 Box(16.5, 14., 4.5, 6.5, 1.8),
+            ],
+            Kind::Microphone => &[
+                Box(8.5, 2.5, 7., 12., 3.5),
+                Line(&[
+                    (5., 11.),
+                    (5.6, 14.6),
+                    (8.4, 17.3),
+                    (12., 18.),
+                    (15.6, 17.3),
+                    (18.4, 14.6),
+                    (19., 11.),
+                ]),
+                Line(&[(12., 18.), (12., 21.5)]),
+                Line(&[(8.5, 21.5), (15.5, 21.5)]),
             ],
             Kind::Network => &[
                 Box(4., 4., 16., 16., 3.),

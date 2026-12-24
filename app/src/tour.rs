@@ -80,10 +80,13 @@ const STEPS: [Step; 7] = [
     ),
     step(
         Stop::Test,
-        ("Measure a drive or a cable", "Zmierz nośnik albo kabel"),
         (
-            "A test starts only after you confirm the drive, and it deletes its own file at the end.",
-            "Test rusza dopiero, gdy potwierdzisz nośnik, a na końcu kasuje swój plik.",
+            "Test drives, cables and peripherals",
+            "Sprawdź nośniki, kable i peryferia",
+        ),
+        (
+            "A drive test starts only after you confirm the drive, and it deletes its own file at the end. You can also try your mouse, keyboard, microphone and headphones.",
+            "Test nośnika rusza dopiero, gdy go potwierdzisz, a na końcu kasuje swój plik. Sprawdzisz tu też mysz, klawiaturę, mikrofon i słuchawki.",
         ),
     ),
     step(
@@ -115,7 +118,46 @@ const STEPS: [Step; 7] = [
     ),
 ];
 /// Newest first. Only what someone notices, the rest is in CHANGELOG.md.
-const NEWS: [News; 5] = [
+const NEWS: [News; 6] = [
+    News {
+        version: "0.4.0",
+        items: &[
+            Item {
+                title: ("Tests for peripherals", "Testy peryferiów"),
+                body: (
+                    "Reports of the mouse and worn buttons, keys held together, a trial recording and tones for headphones.",
+                    "Raporty i zużyte przyciski myszy, klawisze trzymane naraz, próbne nagranie i dźwięki do sprawdzenia słuchawek.",
+                ),
+                stop: Some(Stop::Test),
+            },
+            Item {
+                title: ("Join two ports", "Połącz dwa porty"),
+                body: (
+                    "When one socket shows up as two ports, click one of them on the map and join it with the other.",
+                    "Gdy jedno gniazdo widać jako dwa porty, kliknij na mapie jeden z nich i połącz go z drugim.",
+                ),
+                stop: Some(Stop::Map),
+            },
+            Item {
+                title: ("More about each device", "Więcej o urządzeniach"),
+                body: (
+                    "Free space and file system of every drive, also of the ones that Windows cannot open. The technical details lead to the Device Manager.",
+                    "Wolne miejsce i system plików każdego nośnika, także takiego, którego Windows nie otwiera. Ze szczegółów technicznych przejdziesz do Menedżera urządzeń.",
+                ),
+                stop: None,
+            },
+        ],
+        fixes: &[
+            (
+                "Moving the mouse draws the window again only when something in it changes. A fast gaming mouse used to keep the graphics card busy, even over other programs.",
+                "Ruch myszy rysuje okno od nowa tylko wtedy, gdy coś się w nim zmienia. Szybka mysz do gier zajmowała kartę graficzną nawet nad innymi programami.",
+            ),
+            (
+                "Microphones have their own picture and are not shown as headphones.",
+                "Mikrofony mają własny model i nie są już pokazywane jako słuchawki.",
+            ),
+        ],
+    },
     News {
         version: "0.3.3",
         items: &[],
@@ -632,7 +674,7 @@ mod tests {
     #[test]
     fn an_update_tells_only_what_is_new() {
         assert_eq!(since("0.2.0").map(|n| n.version).last(), Some("0.3.0"));
-        assert_eq!(since("0.1.0").count(), 5);
+        assert_eq!(since("0.1.0").count(), 6);
         assert_eq!(since("0.3.0").map(|n| n.version).last(), Some("0.3.1"));
         assert_eq!(since(VERSION).count(), 0);
         assert_eq!(since("0.10.0").count(), 0);

@@ -221,6 +221,15 @@ pub fn tube(p: &Painter, path: &[Pos2], wide: f32, core: f32, c: Color32, pal: P
     line(wide * -0.5, 1., light);
 }
 /// A straight tube, filled from the left.
+/// How full a drive is. From nine tenths on it stands out.
+pub fn fullness(p: &Painter, r: Rect, [free, total]: [u64; 2], pal: Palette) {
+    let part = total.saturating_sub(free) as f32 / total.max(1) as f32;
+    let c = match part >= 0.9 {
+        true => pal.warn,
+        false => pal.ink.gamma_multiply(0.75),
+    };
+    vial(p, r, part, c, pal)
+}
 pub fn vial(p: &Painter, r: Rect, part: f32, c: Color32, pal: Palette) {
     let (body, light, shade) = shell(pal);
     let round = r.height() * 0.5;

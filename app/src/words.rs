@@ -82,6 +82,18 @@ impl Lang {
         };
         format!("{} {unit}", self.number(v, digits))
     }
+    /// All digits, in groups of three.
+    pub fn thousands(self, n: u64) -> String {
+        let (s, gap) = (n.to_string(), if self.0 { '\u{a0}' } else { ',' });
+        let mut out = String::new();
+        for (i, c) in s.chars().enumerate() {
+            if i > 0 && (s.len() - i) % 3 == 0 {
+                out.push(gap)
+            }
+            out.push(c)
+        }
+        out
+    }
     /// Whole numbers above 100, one decimal below.
     pub fn rate(self, mbs: f64) -> String {
         self.number(mbs, usize::from(mbs < 100.))
@@ -130,6 +142,7 @@ impl Lang {
             Kind::Gamepad => self.t("gamepad", "pad"),
             Kind::Camera => self.t("camera", "kamera"),
             Kind::Audio => self.t("audio", "dźwięk"),
+            Kind::Microphone => self.t("microphone", "mikrofon"),
             Kind::Network => self.t("network", "sieć"),
             Kind::Bluetooth => "Bluetooth",
             Kind::Serial => self.t("serial port", "port szeregowy"),
@@ -559,5 +572,8 @@ mod tests {
             ("38,4".into(), "1012".into())
         );
         assert_eq!(en.rate(100.), "100");
+        assert_eq!(en.thousands(412_000_000_512), "412,000,000,512");
+        assert_eq!(pl.thousands(1_000), "1\u{a0}000");
+        assert_eq!(pl.thousands(999), "999");
     }
 }

@@ -73,7 +73,11 @@ impl Handle {
             let mut n = 0;
             let len = buf.len() as u32;
             let p = buf.as_mut_ptr().cast::<std::ffi::c_void>();
-            let (input, input_len) = if op == IOCTL_STORAGE_GET_DEVICE_NUMBER {
+            let bare = [
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+            ];
+            let (input, input_len) = if bare.contains(&op) {
                 (null(), 0)
             } else {
                 (p.cast_const(), len)
@@ -273,6 +277,60 @@ fn number(path: &str) -> Option<u32> {
     }
     dword(&b, 4).filter(|v| *v != u32::MAX)
 }
+/// The number that a volume has in the partition table of its disk.
+fn slot(drive: &str) -> Option<u32> {
+    let h = Handle::open(&format!(r"\\.\{drive}"), 0).ok()?;
+    let b = h.query(IOCTL_STORAGE_GET_DEVICE_NUMBER, 0, 12).ok()?;
+    dword(&b, 8)
+}
+/// Partitions of a disk that Windows gives no drive letter or cannot read.
+fn rest(disk: u32, volumes: &[Volume]) -> Vec<Partition> {
+    let path = format!(r"\\.\PhysicalDrive{disk}");
+    // The table itself needs no rights at all.
+    let table = Handle::open(&path, 0).ok().and_then(|h| {
+        h.query(IOCTL_DISK_GET_DRIVE_LAYOUT_EX, 0, 48 + 144 * 128)
+            .ok()
+    });
+    let on_disk = volumes.iter().filter(|v| v.disk == disk);
+    let known: Vec<_> = on_disk.filter_map(|v| slot(&v.drive)).collect();
+    let mut all = partition::layout(&table.unwrap_or_default());
+    all.retain(|e| !known.contains(&e.number));
+    // A disk without a table is one volume, and that one was just found.
+    if known.contains(&0) {
+        all.clear()
+    }
+    all.into_iter()
+        .map(|e| {
+            let part = format!(
+                r"\\?\GLOBALROOT\Device\Harddisk{disk}\Partition{}",
+                e.number
+            );
+            // Content can be read only by an administrator, except on some
+            // removable drives. Without it the kind from the table has to do.
+            let name = head(&part, 0).or_else(|| head(&path, e.start));
+            Partition {
+                fs: name.unwrap_or(e.kind).into(),
+                size: e.size,
+                label: String::new(),
+            }
+        })
+        .collect()
+}
+fn head(path: &str, start: u64) -> Option<&'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut b = vec![0; partition::HEAD];
+    f.read_exact(&mut b).ok()?;
+    partition::detect(&b)
+}
+/// Free and total bytes.
+pub fn free_space(drive: &str) -> Option<[u64; 2]> {
+    let root = wide(&format!("{drive}\\"));
+    let (mut free, mut total) = (0, 0);
+    let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, null_mut()) };
+    (ok != 0).then_some([free, total])
+}
 pub fn volume_info(drive: &str) -> io::Result<Volume> {
     if drive.len() != 2 || !drive.as_bytes()[0].is_ascii_uppercase() || !drive.ends_with(':') {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -333,6 +391,7 @@ struct Inventory {
     nodes: HashMap<String, u32>,
     disks: HashMap<u32, u32>,
     volumes: Vec<Volume>,
+    parts: HashMap<u32, Vec<Partition>>,
 }
 impl Inventory {
     fn load() -> Self {
@@ -372,10 +431,12 @@ impl Inventory {
                 }
             }
         }
+        let parts = disks.values().map(|n| (*n, rest(*n, &volumes))).collect();
         Self {
             nodes,
             disks,
             volumes,
+            parts,
         }
     }
     fn identity(&self, driver: &str, hub: bool) -> Identity {
@@ -410,9 +471,15 @@ impl Inventory {
             inputs.extend(kind::input_code(&instance(node), &compatible));
             if let Some(&n) = self.disks.get(&node) {
                 id.disks.push(n);
+                id.parts
+                    .extend(self.parts.get(&n).into_iter().flatten().cloned());
                 id.volumes
                     .extend(self.volumes.iter().filter(|v| v.disk == n).cloned());
             }
+            // Sound endpoints are numbered by direction: 0 plays, 1 records.
+            let path = instance(node).to_ascii_uppercase();
+            id.plays |= path.starts_with(r"SWD\MMDEVAPI\{0.0.0.");
+            id.hears |= path.starts_with(r"SWD\MMDEVAPI\{0.0.1.");
             if node != dev {
                 let name = property(node, DEVPKEY_Device_FriendlyName);
                 let name = if name.is_empty() {
