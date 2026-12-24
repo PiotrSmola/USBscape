@@ -6,6 +6,21 @@ Pomiar z 22 grudnia 2026, Windows na GitHub Actions, wersja release. „Przed”
 
 **Od wersji 0.3.1 zasobnik wygląda inaczej:** panel czeka gotowy w tle, żeby otwierał się od razu. Procesor dalej stoi na 0%, ale karta graficzna i jej pamięć nie są już zwalniane. Poniższe 2–12 MB w zasobniku dotyczą starszych wersji. Teraz będzie to ok. 125 MB, tyle pokazał Menedżer zadań tuż po zamknięciu panelu na komputerze z Windows 11.
 
+**Od wersji 0.4.0 ruch myszy prawie nic nie kosztuje.** Biblioteka okna prosiła o nowy obraz po każdym raporcie myszy, a mysz do gier wysyła ich do 8000 na sekundę. Teraz przechodzą tylko te ruchy, które coś w oknie zmieniają. Pomiar z 25 grudnia 2026, okno 1024 × 640 bez szkła, 4 rdzenie, wszystko rysuje procesor:
+
+| Sytuacja | 0.3.3 | 0.4.0 |
+| --- | ---: | ---: |
+| Mapa, nic się nie rusza (Linux) | 0% rdzenia | 0% rdzenia |
+| Kursor krąży nad pustym miejscem mapy (Linux) | 245% rdzenia | 29% rdzenia |
+| Kursor jeździ po całym oknie (Linux) | 247% rdzenia | 135% rdzenia |
+| Panel na ekranie po kliknięciu w zasobniku (Windows w Wine) | 6 ms | 6 ms |
+| Okno na ekranie po starcie (Linux) | ok. 0,2 s | ok. 0,2 s |
+| Pamięć z otwartą mapą (Linux) | 139 MB | 140 MB |
+
+Z karty graficznej korzysta zwykły komputer, więc tam te liczby są dużo niższe. Procesorowi zostaje wtedy poniżej 1 ms na obraz (test `cost_of_a_frame`). Na prawdziwej karcie jeszcze tego nie zmierzono.
+
+Dwie inne próby w Wine: test myszy rysuje ok. 30 obrazów na sekundę, bez względu na liczbę raportów, a zalew kilku tysięcy raportów na sekundę podniósł zużycie procesora o ok. 1% rdzenia.
+
 **Od wersji 0.3.2 szkło kosztuje mniej.** Czas jednej klatki okna 1360 × 850, liczony w całości na procesorze (4 rdzenie, test `cost_of_a_frame`):
 
 | Sytuacja | Przed | Po |

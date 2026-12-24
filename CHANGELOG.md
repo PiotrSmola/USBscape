@@ -2,6 +2,24 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
+## 0.4.0
+
+**New**
+
+- Tests for peripherals. Mouse: reports per second up to 8000, clicks, double clicks and buttons that click by themselves. Keyboard: every key, how many work at once and ghosting. Both: reaction time. Microphone: a trial recording with the level of your voice and of the noise. Headphones and speakers: tones from 20 Hz to 20 kHz, left and right.
+- Two ports that are one socket can be joined by hand, and split again.
+- File system of every drive: NTFS, exFAT, FAT, ReFS, ext4, btrfs, XFS, F2FS, APFS, HFS+, LUKS, BitLocker and more, also on partitions that the system does not open.
+- How full a drive is: a level bar and the free space on the map, in the tray panel and in the list of tests, with the exact number of bytes in the details. It follows while files are being copied.
+- Open a device or a port in the Windows Device Manager. On Linux the same button opens its system folder.
+- Licences of the program and of everything it is built from, and a short readme for users, in English and Polish, in every package.
+- Packages for Linux: `.deb`, `.rpm` and an archive with an install script. An installer for macOS.
+
+**Fixed**
+
+- The window is drawn again only when a move of the mouse changes something in it. Before, every report of the mouse asked for a new picture, up to 8000 times a second and even while the pointer was over another program. Only the frame limit of 0.3.2 kept the graphics card from more.
+- A video under the glass costs one picture for each change of the desktop instead of two.
+- Microphones are a kind of their own and are not shown as headphones.
+
 ## 0.3.3
 
 **Fixed**

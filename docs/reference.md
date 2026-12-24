@@ -18,14 +18,33 @@ Quick and Standard prefill the file, discard a read warm-up and report the media
 
 Windows uses overlapped unbuffered I/O, write-through and an IO completion port. Linux uses direct, synchronous file I/O. macOS requests uncached, synchronous I/O. The Unix implementations use parallel positioned I/O workers. Filesystems that reject uncached I/O can return an error. Read and write speeds use decimal MB/s. Grades compare sequential speed to a practical link-speed reference, independent of drive model. Test history is keyed by device identity and port. Devices without a stable serial can have separate histories after moving ports.
 
+## Peripheral tests
+
+The tests listen only while the window is in front and stop when you leave them.
+
+| Test | How it works |
+| --- | --- |
+| Mouse reports | Windows Raw Input on a thread of its own, before the window sees anything, for rates up to 8000 Hz and above. When a busy computer hands over several reports at once, they are spread over the time they waited. The result is the rate that the fastest tenth of the measured moments reach. A mouse reports only while it moves, so move it fast. Elsewhere the program counts the movement events of the window system, which can join several reports into one. |
+| Clicks | A second press within the double-click time of the system is a double click. A press less than 40 ms after the release counts as a fault of the switch, because no finger is that fast. Debouncing in the mouse or its software can hide such a fault. |
+| Keys | A key lights up when the system reports it. A key that lights up without being pressed is ghosting, a key that stays dark is blocking. Hold Esc for a second and a half to leave. |
+| Reaction | The time from the picture to the click or key, with the delay of the screen and the device in it. Good for comparing two devices, not for judging one. |
+| Microphone | Up to 8 seconds from the chosen input, kept in memory. The noise is the level of the quietest tenth of the recording, the voice that of the loudest parts. 0 dB is the most the input can hold. |
+| Headphones | A clean sine from 20 Hz to 20 kHz for one or both sides, or a slow sweep. The scale is logarithmic, like hearing. |
+
+## File systems
+
+For every partition of a USB drive the program shows the file system, the size and the label. On Windows it takes them from the opened volumes. For partitions without a letter it reads the first 68 KiB of the partition and recognises the signature. Windows often refuses that without administrator rights, and then the type from the partition table is shown. Linux uses `lsblk`, macOS `diskutil`. Encrypted partitions are shown as LUKS or BitLocker.
+
+Free space is read again every three seconds while a window is open, and the window is redrawn only when the number changed. A drive counts as nearly full from 90%. On the map, volumes that share one container, such as APFS ones, count once.
+
 ## Platform notes
 
 - **Thunderbolt and USB4** routers are a separate controller on the map, with speeds up to 80 Gb/s. A dock therefore appears twice: once as the Thunderbolt link, once as the USB hubs inside it. Windows needs version 11 with Microsoft's USB4 driver; its link speed comes from undocumented properties and stays unknown when they hold anything unexpected. Older Thunderbolt 3 PCs with Intel's own software are not listed. Linux reads `/sys/bus/thunderbolt`, macOS `system_profiler`. Drives connected over PCI Express are not measured.
 - **Windows** uses SetupAPI, Configuration Manager, USB hub IOCTLs and disk numbers. Storage tests require a drive letter. Details are read on demand. Some hubs restrict descriptor access. Gen 2×2 and internal/companion port information can be incomplete. SuperSpeedPlus is reported conservatively when the precise lane rate is unknown.
-- **Linux** uses sysfs, nusb, `lsblk` and `findmnt` from util-linux, and `udisksctl` for safe removal. The build targets Ubuntu 24.04 x64 with Wayland or X11 and a working graphics driver. X11 sessions require `libxkbcommon-x11-0` on Ubuntu. Test targets must have a filesystem UUID and a normal mount under `/media/`, `/run/media/` or `/mnt/`. Unmounting and power-off require desktop authorization. Containers without USB sysfs access can use demo mode.
+- **Linux** uses sysfs, nusb, `lsblk` and `findmnt` from util-linux, and `udisksctl` for safe removal. The packages are built on Ubuntu 22.04 and need its C library or a newer one, ALSA, Wayland or X11, and a working graphics driver. Without the `.deb` or `.rpm`, X11 sessions may lack `libxkbcommon-x11`. Test targets must have a filesystem UUID and a normal mount under `/media/`, `/run/media/` or `/mnt/`. Unmounting and power-off require desktop authorization. Containers without USB sysfs access can use demo mode.
 - **macOS** uses IOKit through nusb, `ioreg` and `diskutil`. It shows connected port paths. Empty ports and detailed power information are not generally exposed. Only external volumes that can be associated with USB storage and mounted under `/Volumes` are eligible. Some APFS, encrypted or virtual configurations may not appear.
 - **USB4 sockets** without a dock are marked by their controller chip: ASMedia ASM4242, Intel Maple Ridge and Barlow Ridge. USB4 built into a processor is not marked, because a board does not have to wire it to every socket.
-- **Paired ports.** A fast socket is two ports for Windows, a USB 2 and a USB 3 one. Some boards do not report which belong together. Such ports stay separate on the map, and the advice is to check the cable first instead of naming a port that could be the same socket.
+- **Paired ports.** A fast socket is two ports for Windows, a USB 2 and a USB 3 one. Some boards do not report which belong together. Such ports stay separate on the map until you join them in the panel of a port, and the advice is to check the cable first instead of naming a port that could be the same socket.
 - **Current** in mA is what a device declares in its USB configuration, not a measurement. Phones and other devices that charge can draw several times more. Windows gives programs no general way to read the measured current of a port; tools from motherboard makers read it from their own hardware.
 - Hardware notifications are coalesced before a fresh scan. Use Refresh after mounting a volume manually.
 
