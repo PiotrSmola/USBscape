@@ -367,6 +367,7 @@ fn panel_and_toast_open_the_window() {
                 }),
             ),
             icon: None,
+            corner: None,
             behind: None,
         };
         let mut rig = Rig::new(true, place.size);
@@ -443,7 +444,7 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 27] = [
+    let views: [(&str, Vec2, Prepare); 28] = [
         ("map", vec2(1440., 900.), |_| {}),
         ("map-slow", vec2(1440., 900.), |r| {
             let slow = r.app.advice[0].subject().to_owned();
@@ -465,6 +466,9 @@ fn render_every_view() {
             r.app.settings.seen = "0.1.0".into()
         }),
         ("news-small", vec2(960., 620.), |r| r.app.all_news()),
+        ("news-short", vec2(1200., 800.), |r| {
+            r.app.settings.seen = "0.3.0".into()
+        }),
         ("tour-1", vec2(1440., 900.), |r| r.app.start_tour()),
         ("tour-2", vec2(1440., 900.), |r| tour_at(r, 1)),
         ("tour-3", vec2(1440., 900.), |r| tour_at(r, 2)),
@@ -611,6 +615,7 @@ fn platform_place(surface: Surface) -> Place {
         size: pane + vec2(48., if panel { 88. } else { 48. }),
         pane: Rect::from_min_size(pos2(24., 24.), pane),
         icon: panel.then_some(icon),
+        corner: None,
         behind: None,
     }
 }

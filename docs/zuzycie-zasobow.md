@@ -4,6 +4,8 @@ Pomiar z 22 grudnia 2026, Windows na GitHub Actions, wersja release. „Przed”
 
 **Najważniejsze zastrzeżenie:** ta maszyna nie ma karty graficznej, więc każdą klatkę liczy procesor. Na zwykłym komputerze robi to karta. Liczby dla szkła w ruchu są więc górną granicą, a nie tym, co zobaczysz u siebie. Pamięć i spoczynek w zasobniku są miarodajne.
 
+**Od wersji 0.3.1 zasobnik wygląda inaczej:** panel czeka gotowy w tle, żeby otwierał się od razu. Procesor dalej stoi na 0%, ale karta graficzna i jej pamięć nie są już zwalniane. Poniższe 2–12 MB w zasobniku dotyczą starszych wersji. Teraz będzie to ok. 125 MB, tyle pokazał Menedżer zadań tuż po zamknięciu panelu na komputerze z Windows 11.
+
 ## Wnioski
 
 - **W zasobniku program nic nie kosztuje.** Procesor 0%, ok. 12 MB pamięci po starcie, a 33 s po zamknięciu okna Windows trzyma w pamięci ok. 2 MB.

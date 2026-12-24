@@ -226,6 +226,10 @@ fn target<'a>(
     })
 }
 impl Engine {
+    /// Wait until the graphics card has drawn everything it was given.
+    pub fn finish(&self) {
+        let _ = self.state.device.poll(wgpu::PollType::Wait);
+    }
     pub fn new(state: &RenderState) -> Self {
         let sampler = state.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,

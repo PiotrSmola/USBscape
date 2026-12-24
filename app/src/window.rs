@@ -70,9 +70,12 @@ impl App {
     fn below(&self, ctx: &Context, r: Rect) -> Option<(TextureId, Rect)> {
         let b = self.behind.as_ref()?;
         let scale = ctx.pixels_per_point();
-        let at = ctx.input(|i| i.viewport().inner_rect);
-        let at = at.map_or(Vec2::ZERO, |w| {
-            let own = (w.min.to_vec2() * scale).round();
+        let corner = self.place.as_ref().and_then(|p| p.corner);
+        let corner = corner.or_else(|| {
+            let window = ctx.input(|i| i.viewport().inner_rect)?;
+            Some((window.min.to_vec2() * scale).round())
+        });
+        let at = corner.map_or(Vec2::ZERO, |own| {
             (vec2(b.origin[0] as f32, b.origin[1] as f32) - own) / scale
         });
         let size = b.size().map(|v| v as f32 / scale);

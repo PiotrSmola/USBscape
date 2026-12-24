@@ -18,6 +18,7 @@ impl App {
             size: r.size(),
             pane: r.shrink(24.),
             icon: None,
+            corner: None,
             behind: None,
         })
     }
@@ -29,7 +30,10 @@ impl App {
         // The panel grows out of a drop above the tray icon.
         let motion = self.motion();
         let id = Id::new("panel-grow");
-        if ctx.cumulative_frame_nr() < 2 && motion {
+        if self.parked {
+            set_spring(&ctx, id, 1000.);
+        } else if motion && (platform::covered() || ctx.cumulative_frame_nr() < 2) {
+            // It starts to grow with the first picture that can be seen.
             set_spring(&ctx, id, 0.);
         }
         let t = spring(&ctx, id, 1000., motion, 210., 24.).0 / 1000.;
@@ -410,7 +414,7 @@ impl App {
         self.capture(ui, 0, &[window]);
         let id = Id::new("toast-in");
         let motion = self.motion();
-        if ctx.cumulative_frame_nr() < 2 && motion {
+        if motion && (platform::covered() || ctx.cumulative_frame_nr() < 2) {
             set_spring(&ctx, id, 90.);
         }
         let off = spring(&ctx, id, 0., motion, 240., 23.).0;

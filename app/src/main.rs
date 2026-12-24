@@ -75,6 +75,8 @@ struct Place {
     pane: Rect,
     /// The tray icon, when the panel can flow out of it.
     icon: Option<Rect>,
+    /// The window corner on the screen, in pixels.
+    corner: Option<Vec2>,
     /// What was on the screen behind the window.
     #[cfg_attr(unix, allow(dead_code))]
     behind: Option<glass::Shot>,
@@ -221,6 +223,15 @@ struct App {
     /// When it first showed through.
     shone: Option<Instant>,
     window_size: Option<Vec2>,
+    /// The panel is ready but out of sight, so that a click only has to show it.
+    parked: bool,
+    /// Whether a panel can wait like that. Not after the system refused it.
+    parking: bool,
+    /// Frames that the waiting panel still draws, so that its pictures and
+    /// letters are on the graphics card before anyone looks.
+    warm: u8,
+    /// The frame that may be seen first.
+    reveal: u64,
     pinned: bool,
     quit: bool,
     /// Bring the open window to the front.
@@ -286,6 +297,10 @@ impl App {
             live: None,
             shone: None,
             window_size: None,
+            parked: false,
+            parking: true,
+            warm: 0,
+            reveal: 0,
             pinned: false,
             quit: false,
             raise: false,
@@ -847,6 +862,15 @@ impl App {
             if !self.tray && !self.quit {
                 return None;
             }
+            if self.parking && !self.quit {
+                if let Ok(m) = self.inbox.try_recv() {
+                    self.receive(m);
+                    continue;
+                }
+                self.parked = true;
+                self.warm = 3;
+                return Some(Surface::Panel);
+            }
             // Keep the GPU device for a moment so that reopening is instant.
             let msg = match gpu {
                 Some(_) => {
@@ -877,6 +901,18 @@ impl App {
             .as_ref()
             .zip(self.place.as_ref().and_then(|p| p.behind.as_ref()))
             .map(|(e, shot)| e.backdrop(None, shot));
+        if let Ok(mut w) = self.mail.window.lock() {
+            *w = Some(cc.egui_ctx.clone())
+        }
+        if self.parked {
+            self.effects = platform::effects()
+        } else {
+            self.reveal = 4;
+            self.open(&cc.egui_ctx, surface)
+        }
+    }
+    /// The window is about to be seen.
+    fn open(&mut self, ctx: &Context, surface: Surface) {
         self.effects = platform::effects();
         self.surface = Some(surface);
         self.map.pulse = Instant::now();
@@ -887,11 +923,50 @@ impl App {
             self.pick()
         }
         if surface != Surface::Toast {
-            cc.egui_ctx.send_viewport_cmd(Cmd::Focus)
+            ctx.send_viewport_cmd(Cmd::Focus)
         }
-        if let Ok(mut w) = self.mail.window.lock() {
-            *w = Some(cc.egui_ctx.clone())
-        }
+    }
+    /// Put the waiting panel next to the tray icon. False if it has to be drawn
+    /// in another size first.
+    fn unpark(&mut self, ctx: &Context) -> bool {
+        let place = platform::place(Surface::Panel);
+        let same = platform::unpark();
+        self.behind = match (&self.engine, &place.behind) {
+            (Some(e), Some(shot)) => Some(e.backdrop(self.behind.take(), shot)),
+            _ => None,
+        };
+        self.place = Some(place);
+        self.parked = false;
+        self.open(ctx, Surface::Panel);
+        self.reveal = ctx.cumulative_frame_nr() + if same { 1 } else { 2 };
+        ctx.request_repaint();
+        same
+    }
+    /// Take the panel out of sight, but keep it for the next click.
+    fn park(&mut self) {
+        platform::park();
+        self.leave_view();
+        self.parked = true;
+    }
+    fn leave_view(&mut self) {
+        self.live = None;
+        self.shone = None;
+        self.surface = None;
+        self.pinned = false;
+        self.bench.consent = None;
+        self.closed = Some(Instant::now());
+    }
+    /// Draw the panel once although nobody sees it.
+    fn rehearse(&mut self, ctx: &Context) {
+        self.warm -= 1;
+        ctx.request_repaint();
+        self.dress(ctx);
+        let chosen = self.select.clone();
+        self.pick();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| self.panel(ui));
+        self.select = chosen;
     }
     fn detach(&mut self) {
         // The settings start the tour again, so closing the window is an answer.
@@ -904,13 +979,9 @@ impl App {
         }
         self.engine = None;
         self.behind = None;
-        self.live = None;
-        self.shone = None;
         self.place = None;
-        self.surface = None;
-        self.pinned = false;
-        self.bench.consent = None;
-        self.closed = Some(Instant::now());
+        self.parked = false;
+        self.leave_view();
     }
     /// Keep the picture of the desktop under the glass up to date.
     fn follow(&mut self) {
@@ -934,18 +1005,37 @@ impl App {
     }
     fn frame(&mut self, ctx: &Context) {
         if platform::covered() {
-            // The first picture was drawn while the window was hidden, and two
-            // more can still wait for the screen.
-            if ctx.cumulative_frame_nr() >= 4 {
+            // The first picture of a new window was drawn while it was hidden,
+            // and others can still wait for the screen.
+            if ctx.cumulative_frame_nr() >= self.reveal {
+                if let Some(e) = &self.engine {
+                    e.finish()
+                }
                 platform::uncover()
             } else {
                 ctx.request_repaint()
             }
         }
         while let Ok(m) = self.inbox.try_recv() {
+            if self.parked && matches!(m, Msg::Scan(..)) {
+                self.warm = 2
+            }
             self.receive(m)
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.want == self.surface {
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        // On a graphics device that is gone the window can only be replaced.
+        if self.parked && !self.quit && !closing && !platform::lost() {
+            if self.want.is_none() {
+                if self.warm > 0 {
+                    self.rehearse(ctx)
+                }
+                return;
+            }
+            if self.want == Some(Surface::Panel) && !self.unpark(ctx) {
+                return;
+            }
+        }
+        if closing && !self.parked && self.want == self.surface {
             // Alt+F4 or the title bar button of the system.
             if self.tray {
                 self.want = None
@@ -953,7 +1043,11 @@ impl App {
                 self.leave()
             }
         }
-        if self.want != self.surface {
+        if self.want != self.surface || self.parked {
+            let keep = self.surface == Some(Surface::Panel) && self.tray && self.parking;
+            if keep && self.want.is_none() && !self.quit && !closing {
+                return self.park();
+            }
             if self.quit && self.bench.active.is_some() {
                 ctx.send_viewport_cmd(Cmd::CancelClose);
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -989,6 +1083,21 @@ impl App {
             self.focused |= focus;
         }
         self.follow();
+        self.dress(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| match self.surface {
+                Some(Surface::Panel) => self.panel(ui),
+                Some(Surface::Toast) => self.toast_view(ui),
+                _ => self.window(ui),
+            });
+        // While a slider is dragged there is nothing worth saving yet.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.commit()
+        }
+    }
+    /// Light or dark.
+    fn dress(&mut self, ctx: &Context) {
         // Glass over a dark desktop is dark, whatever the rest of the system does.
         let over = self.behind.as_ref().map(|b| b.luma);
         let over = over.filter(|_| self.surface != Some(Surface::Window));
@@ -1012,17 +1121,6 @@ impl App {
             theme::apply(ctx, pal)
         }
         self.pal = pal;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| match self.surface {
-                Some(Surface::Panel) => self.panel(ui),
-                Some(Surface::Toast) => self.toast_view(ui),
-                _ => self.window(ui),
-            });
-        // While a slider is dragged there is nothing worth saving yet.
-        if !ctx.input(|i| i.pointer.any_down()) {
-            self.commit()
-        }
     }
     fn escape(&mut self) {
         if self.bench.consent.is_some() {
@@ -1248,6 +1346,7 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
         let Some(surface) = app.borrow_mut().next(&mut gpu) else {
             return Ok(());
         };
+        let hidden = app.borrow().parked;
         let place = (surface != Surface::Window).then(|| platform::place(surface));
         let mut view = egui::ViewportBuilder::default()
             .with_title("USBscape")
@@ -1259,7 +1358,7 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
                 .with_decorations(false)
                 .with_taskbar(false)
                 .with_always_on_top()
-                .with_active(surface == Surface::Panel)
+                .with_active(surface == Surface::Panel && !hidden)
         } else {
             // Small or strongly scaled screens cannot hold the usual minimum.
             let room = platform::room();
@@ -1283,7 +1382,7 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
             options,
             Box::new(move |cc| {
                 let mut app = shared.borrow_mut();
-                platform::style(cc, surface);
+                platform::style(cc, surface, hidden);
                 app.attach(cc, surface);
                 drop(app);
                 Ok(Box::new(View(shared)))
@@ -1291,6 +1390,12 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
         );
         platform::close();
         let mut app = app.borrow_mut();
+        if !hidden && result.is_ok() {
+            app.parking = true
+        } else if app.parked && app.want.is_none() && (result.is_ok() || failed) {
+            // Closed by the system or refused twice. Open it on demand instead.
+            app.parking = false
+        }
         // The window can also be destroyed by the system.
         if result.is_ok() && app.want == app.surface {
             app.want = None;
@@ -1305,6 +1410,10 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
             Err(_) if !failed => {
                 failed = true;
                 gpu = None;
+            }
+            Err(_) if hidden => {
+                failed = false;
+                app.parking = false
             }
             // The tray and a running test go on without a window.
             Err(e) if app.tray => {

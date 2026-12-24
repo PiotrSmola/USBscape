@@ -115,7 +115,22 @@ const STEPS: [Step; 7] = [
     ),
 ];
 /// Newest first. Only what someone notices, the rest is in CHANGELOG.md.
-const NEWS: [News; 2] = [
+const NEWS: [News; 3] = [
+    News {
+        version: "0.3.1",
+        items: &[Item {
+            title: (
+                "The tray panel opens at once",
+                "Panel z zasobnika otwiera się od razu",
+            ),
+            body: (
+                "The program keeps it ready in the background. That takes more memory, but no processor time.",
+                "Program trzyma go gotowego w tle. Zajmuje przez to więcej pamięci, ale nie obciąża procesora.",
+            ),
+            stop: None,
+        }],
+        fixes: &[],
+    },
     News {
         version: "0.3.0",
         items: &[
@@ -519,7 +534,13 @@ impl App {
         let (l, pal) = (self.lang, self.pal);
         let p = ui.painter().clone();
         self.veil(ui, r);
-        let size = vec2(600., (r.height() - TOP - 36.).min(560.));
+        let steps: Vec<_> = since(&old)
+            .flat_map(|n| n.items)
+            .filter_map(|i| Some(step(i.stop?, i.title, i.body)))
+            .collect();
+        // Nothing to point at means a short list.
+        let tall = if steps.is_empty() { 300. } else { 560. };
+        let size = vec2(600., (r.height() - TOP - 36.).min(tall));
         let sheet = Rect::from_center_size(r.center() + vec2(0., 24.), size);
         self.capture(ui, 2, &[sheet]);
         let look = Look {
@@ -547,7 +568,9 @@ impl App {
                 }
                 y += 3.;
                 let name = l.t("Fixed", "Poprawione");
-                y += para(&p, pos2(x, y), name, 14.5, true, w, pal.ink) + 1.;
+                if !n.fixes.is_empty() {
+                    y += para(&p, pos2(x, y), name, 14.5, true, w, pal.ink) + 1.;
+                }
                 for f in n.fixes {
                     y += para(&p, pos2(x, y), l.t(f.0, f.1), 13.5, false, w, pal.sub) + 5.;
                 }
@@ -555,11 +578,13 @@ impl App {
             }
             y - r.top()
         });
-        let steps: Vec<_> = since(&old)
-            .flat_map(|n| n.items)
-            .filter_map(|i| Some(step(i.stop?, i.title, i.body)))
-            .collect();
         let go = rect(inner.right() - 170., foot, 170., 44.);
+        if steps.is_empty() {
+            if primary(ui, "news-done", go, l.t("Got it", "Rozumiem"), pal) {
+                self.end_tour()
+            }
+            return;
+        }
         if primary(ui, "news-show", go, l.t("Show me", "Pokaż w oknie"), pal) {
             return self.begin(steps);
         }
@@ -584,7 +609,8 @@ mod tests {
     #[test]
     fn an_update_tells_only_what_is_new() {
         assert_eq!(since("0.2.0").map(|n| n.version).last(), Some("0.3.0"));
-        assert_eq!(since("0.1.0").count(), 2);
+        assert_eq!(since("0.1.0").count(), 3);
+        assert_eq!(since("0.3.0").map(|n| n.version).last(), Some("0.3.1"));
         assert_eq!(since(VERSION).count(), 0);
         assert_eq!(since("0.10.0").count(), 0);
         // Settings from before this list, and a first start.

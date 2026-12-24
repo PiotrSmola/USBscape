@@ -82,12 +82,12 @@ Release build on a GitHub Actions Windows machine, before Thunderbolt support wa
 
 | Situation | Processor | Memory in use |
 | --- | ---: | ---: |
-| In the tray after start | 0% | 12 MB |
-| In the tray, 33 s after closing the window | 0% | 2 MB |
 | Map open, nothing moving, glass on | 1.3% of one core | 106 MB |
 | Map open, nothing moving, glass off | 0% | 73 MB |
 
-That machine has no graphics card, so moving glass is drawn by the processor there and takes more than one core. The [full report (PL)](docs/zuzycie-zasobow.md) has those numbers, the method and its limits.
+In the tray the program uses no processor time, but it keeps the panel ready so that it opens at once. That takes about 125 MB, as Task Manager showed on one Windows 11 computer; most of it probably belongs to the graphics driver.
+
+The test machine has no graphics card, so moving glass is drawn by the processor there and takes more than one core. The [full report (PL)](docs/zuzycie-zasobow.md) has those numbers, the method and its limits.
 
 ## Architecture highlights
 
@@ -95,7 +95,7 @@ That machine has no graphics card, so moving glass is drawn by the processor the
 - **Advice as plain functions** – the rules read a snapshot and return findings, so they are tested without hardware.
 - **Honest unknowns** – a speed that the system does not report is shown as unknown.
 - **Glass on the GPU** – WGSL shaders blur and refract what lies under each pane. A window where nothing changes is not redrawn.
-- **Quiet in the tray** – closing the window releases the graphics device and its memory.
+- **Quiet in the tray** – the panel waits off the screen and draws only when the devices change.
 - **Careful with drives** – a test never starts by itself, writes only new files in its own folder and deletes them afterwards. Raw access is read-only and asks you to type the device's name.
 - **Pictures from code** – devices and sockets are modelled in a Blender script, [`art/render.py`](art/render.py).
 

@@ -23,6 +23,13 @@ mod desktop {
         false
     }
     pub fn uncover() {}
+    pub fn park() {}
+    pub fn unpark() -> bool {
+        true
+    }
+    pub fn lost() -> bool {
+        false
+    }
     pub fn live(_: bool, _: bool, _: &Mail) {}
     pub fn latest() -> Option<crate::glass::Shot> {
         None
@@ -62,7 +69,7 @@ mod desktop {
     }
     pub fn trim() {}
     pub fn pin(_: bool) {}
-    pub fn style(_: &eframe::CreationContext<'_>, _: Surface) {}
+    pub fn style(_: &eframe::CreationContext<'_>, _: Surface, _: bool) {}
     pub fn gpu(_: &mut Option<Gpu>) -> egui_wgpu::WgpuConfiguration {
         Default::default()
     }
@@ -79,6 +86,7 @@ mod desktop {
             size: pane.size() + vec2(48., if panel { 88. } else { 48. }),
             pane,
             icon: panel.then_some(icon),
+            corner: None,
             behind: None,
         }
     }

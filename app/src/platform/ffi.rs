@@ -326,6 +326,7 @@ pub fn place(surface: crate::Surface) -> crate::Place {
             size: points(w).size(),
             pane: points(spot.pane),
             icon: spot.neck.map(|_| points(icon)),
+            corner: Some(egui::vec2(w.left as f32, w.top as f32)),
             behind: screenshot(w),
         };
         if let Ok(mut s) = SPOT.lock() {
@@ -571,6 +572,8 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 static TOAST: AtomicBool = AtomicBool::new(false);
 /// Whether the current window is still kept from the eyes, see `cover`.
 static COVERED: AtomicBool = AtomicBool::new(false);
+/// Which covering is current. The time limit of an older one means nothing.
+static COVER: AtomicU32 = AtomicU32::new(0);
 fn cloak(hwnd: HWND, on: bool) {
     let on = i32::from(on);
     unsafe {
@@ -582,13 +585,13 @@ fn cloak(hwnd: HWND, on: bool) {
 /// appear empty for a moment. A cloaked window counts as shown and is composed
 /// like any other, only nobody sees it.
 fn cover(hwnd: HWND) {
+    let turn = COVER.fetch_add(1, Relaxed) + 1;
     COVERED.store(true, Relaxed);
     cloak(hwnd, true);
     // Whatever goes wrong with drawing, the window must not stay out of sight.
-    let view = hwnd as isize;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(3));
-        if VIEW.load(Relaxed) == view {
+        if COVER.load(Relaxed) == turn {
             uncover()
         }
     });
@@ -598,10 +601,72 @@ pub fn covered() -> bool {
 }
 pub fn uncover() {
     if COVERED.swap(false, Relaxed) {
+        // Wait until everything drawn so far is on its way to the screen.
+        unsafe { DwmFlush() };
         cloak(VIEW.load(Relaxed) as HWND, false)
     }
 }
-pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
+/// Move the panel to its place, or below all screens while it waits. A hidden
+/// window would not be drawn at all, one out there is.
+fn put(hwnd: HWND, r: RECT, away: bool) {
+    let top = if away {
+        unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) + 200 }
+    } else {
+        r.top
+    };
+    // Moving to a screen with another scale makes winit resize the window, so
+    // the exact size is set again once it is there.
+    for _ in 0..2 {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                r.left,
+                top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+fn spot() -> Option<RECT> {
+    Some(SPOT.lock().ok()?.as_ref()?.window)
+}
+/// Take the panel away without destroying it.
+pub fn park() {
+    let hwnd = VIEW.load(Relaxed) as HWND;
+    WATCH.fetch_add(1, Relaxed);
+    COVER.fetch_add(1, Relaxed);
+    COVERED.store(false, Relaxed);
+    latest();
+    cloak(hwnd, true);
+    exclude(hwnd, false);
+    unsafe {
+        // Hiding it gives the keyboard back to the window from before.
+        ShowWindow(hwnd, SW_HIDE);
+        if let Some(r) = spot() {
+            put(hwnd, r, true)
+        }
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+/// Bring it to the place found last, still covered. False if its size changed.
+pub fn unpark() -> bool {
+    let hwnd = VIEW.load(Relaxed) as HWND;
+    let Some(r) = spot() else { return false };
+    let shape = || unsafe {
+        let mut r = zeroed::<RECT>();
+        GetWindowRect(hwnd, &mut r);
+        (r.right - r.left, r.bottom - r.top, GetDpiForWindow(hwnd))
+    };
+    let before = shape();
+    cover(hwnd);
+    put(hwnd, r, false);
+    pin(false);
+    before == shape()
+}
+pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface, parked: bool) {
     let Ok(handle) = cc.window_handle() else {
         return;
     };
@@ -610,7 +675,11 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
     };
     let hwnd = win.hwnd.get() as HWND;
     VIEW.store(win.hwnd.get(), Relaxed);
-    cover(hwnd);
+    if parked {
+        cloak(hwnd, true)
+    } else {
+        cover(hwnd)
+    }
     unsafe {
         let flyout = surface != crate::Surface::Window;
         let corner = if flyout {
@@ -631,21 +700,8 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
         BEFORE.store(GetWindowLongPtrW(hwnd, GWLP_WNDPROC), Relaxed);
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, flyout_proc as *const () as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-        let window = SPOT.lock().ok().and_then(|s| s.as_ref().map(|s| s.window));
-        let Some(r) = window else { return };
-        // Moving to a screen with another scale makes winit resize the window,
-        // so the exact size is set again once it is there.
-        for _ in 0..2 {
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOACTIVATE,
-            );
-        }
+        let Some(r) = spot() else { return };
+        put(hwnd, r, parked);
     }
     pin(false);
 }
@@ -653,6 +709,7 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
 /// event loop running nobody would read that queue.
 pub fn close() {
     WATCH.fetch_add(1, Relaxed);
+    COVER.fetch_add(1, Relaxed);
     COVERED.store(false, Relaxed);
     latest();
     let hwnd = VIEW.swap(0, Relaxed) as HWND;
@@ -697,6 +754,13 @@ pub fn pictures() -> Option<PathBuf> {
 pub struct Gpu {
     setup: egui_wgpu::WgpuSetupExisting,
     lost: Arc<AtomicBool>,
+}
+/// Set by the driver when the device in use is gone.
+static GONE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// The graphics card was reset, so a waiting window cannot draw any more.
+pub fn lost() -> bool {
+    let gone = GONE.lock().ok();
+    gone.is_some_and(|g| g.as_ref().is_some_and(|g| g.load(Relaxed)))
 }
 fn connect() -> Option<Gpu> {
     use egui_wgpu::wgpu::*;
@@ -752,6 +816,9 @@ pub fn gpu(gpu: &mut Option<Gpu>) -> egui_wgpu::WgpuConfiguration {
         *gpu = connect()
     }
     let mut config = egui_wgpu::WgpuConfiguration::default();
+    if let Ok(mut gone) = GONE.lock() {
+        *gone = gpu.as_ref().map(|g| g.lost.clone())
+    }
     if let Some(g) = gpu {
         config.wgpu_setup = egui_wgpu::WgpuSetup::Existing(g.setup.clone())
     }

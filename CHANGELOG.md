@@ -2,6 +2,12 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
+## 0.3.1
+
+**Fixed**
+
+- The tray panel opens at once. Its window, shaders and pictures now wait ready in the background instead of being made anew on every click, and the animation starts with the first visible picture. The price is memory: the program keeps its graphics device while it is in the tray.
+
 ## 0.3.0
 
 **New**
