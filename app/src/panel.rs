@@ -301,12 +301,12 @@ impl App {
             let x = r.left() + depth as f32 * 22.;
             let mid = area.center().y;
             let at = rect(x, mid - 7., 31., 14.);
-            socket(p, at, Plugged::Plug(c), self.oval(port), pal);
+            socket(p, at, Plugged::Plug(c), self.form(port), pal);
             let ink = if bad { pal.warn } else { pal.ink };
             let bold = on || bad;
             let speed = match on {
-                true => format!("{} ›", d.speed.label()),
-                false => d.speed.label().into(),
+                true => format!("{} ›", self.lang.link(d)),
+                false => self.lang.link(d).into(),
             };
             let c = if bold { ink } else { pal.sub };
             let w = right(p, pos2(area.right(), mid), &speed, 13., bold, c);
@@ -403,7 +403,7 @@ impl App {
             self.open_test(&port.key)
         }
         if self.can_eject(d) {
-            let s = l.t("Eject safely", "Wysuń bezpiecznie");
+            let s = self.eject_name(d);
             let w = galley(&p, s, 13.5, true, pal.ink, 300.).size().x;
             let at = pos2(r.center().x - w * 0.5, area.bottom() + 26.);
             if link(ui, "panel-eject", at, s, pal.ink).clicked() {

@@ -42,7 +42,7 @@ use std::{
 use storage::{Cable, Change, Label, Quality, Record, Settings, Store, Theme};
 use theme::Palette;
 use usb_core::{Advice, Capture, Details, Snapshot, Volume};
-use worker::{Mail, Msg, Request};
+use worker::{Eject, Mail, Msg, Request};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 enum Page {
@@ -185,11 +185,7 @@ struct Notice {
 #[derive(Clone)]
 enum Deed {
     Reveal(std::path::PathBuf),
-    Eject {
-        instance: String,
-        name: String,
-        drives: Vec<String>,
-    },
+    Eject(Eject),
 }
 struct Toast {
     port: String,
@@ -761,16 +757,14 @@ impl App {
                 }
                 let _ = self.req.send(Request::Refresh);
             }
-            Msg::Ejected(name) => self.say(match l.0 {
-                true => format!("{name}: możesz odłączyć."),
-                false => format!("{name} can be unplugged."),
+            Msg::Ejected(Eject { name, card, .. }) => self.say(match (l.0, card) {
+                (true, true) => format!("{name}: możesz wyjąć kartę."),
+                (true, false) => format!("{name}: możesz odłączyć."),
+                (false, true) => format!("{name}: you can take the card out."),
+                (false, false) => format!("{name} can be unplugged."),
             }),
-            Msg::Busy {
-                instance,
-                name,
-                drives,
-                programs,
-            } => {
+            Msg::Busy(eject, programs) => {
+                let name = &eject.name;
                 let mut text = if programs.is_empty() {
                     match l.0 {
                         true => format!("{name} jest w użyciu. Zamknij pliki z tego nośnika."),
@@ -789,14 +783,7 @@ impl App {
                 let again = l.t("Try again", "Spróbuj ponownie").into();
                 self.say(text);
                 if let Some(n) = &mut self.notice {
-                    n.action = Some((
-                        again,
-                        Deed::Eject {
-                            instance,
-                            name,
-                            drives,
-                        },
-                    ))
+                    n.action = Some((again, Deed::Eject(eject)))
                 }
             }
             Msg::Error(e) => self.trouble(e),
@@ -876,46 +863,39 @@ impl App {
             && !d.id.volumes.is_empty()
             && !d.id.volumes.iter().any(|v| v.system)
     }
+    /// What to call that on a button.
+    fn eject_name(&self, d: &usb_core::Device) -> &'static str {
+        if d.slotted() {
+            self.lang.t("Eject the card", "Wysuń kartę")
+        } else {
+            self.lang.t("Eject safely", "Wysuń bezpiecznie")
+        }
+    }
     fn eject(&mut self, d: &usb_core::Device) {
         if !self.can_eject(d) {
             return;
         }
-        let instance = d.id.instance.clone();
-        let name = d.id.name.clone();
-        let drives = d.id.volumes.iter().map(|v| v.drive.clone()).collect();
+        let eject = Eject {
+            instance: d.id.instance.clone(),
+            name: d.id.name.clone(),
+            drives: d.id.volumes.iter().map(|v| v.drive.clone()).collect(),
+            card: d.slotted(),
+        };
         if self.demo {
             let programs = vec!["Word".into(), self.lang.t("Photos", "Zdjęcia").into()];
-            self.receive(Msg::Busy {
-                instance,
-                name,
-                drives,
-                programs,
-            });
+            self.receive(Msg::Busy(eject, programs));
         } else {
-            let _ = self.req.send(Request::Eject {
-                instance,
-                name,
-                drives,
-            });
+            let _ = self.req.send(Request::Eject(eject));
         }
     }
     fn deed(&mut self, deed: Deed) {
         match deed {
             Deed::Reveal(path) => platform::reveal(&path),
-            Deed::Eject { .. } if self.demo => {
+            Deed::Eject(eject) => {
                 self.notice = None;
-            }
-            Deed::Eject {
-                instance,
-                name,
-                drives,
-            } => {
-                self.notice = None;
-                let _ = self.req.send(Request::Eject {
-                    instance,
-                    name,
-                    drives,
-                });
+                if !self.demo {
+                    let _ = self.req.send(Request::Eject(eject));
+                }
             }
         }
     }
@@ -1379,7 +1359,7 @@ fn self_test() -> Result<(), Box<dyn std::error::Error>> {
     if !c.warnings.is_empty() {
         return Err(c.warnings.join(", ").into());
     }
-    if arg("--demo") && (replay.volumes().len() != 2 || replay.advice(|_| None).len() != 1) {
+    if arg("--demo") && (replay.volumes().len() != 3 || replay.advice(|_| None).len() != 1) {
         return Err("demo data".into());
     }
     if replay.roots.len() != c.roots.len() + c.native.len() || icon(0).rgba.len() != 4096 {
@@ -1449,7 +1429,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.receive(m)
         }
         demo::furnish(&mut app);
-        if let Some(k) = app.snap.volumes().last().map(|v| v.0.key.clone()) {
+        if let Some(k) = app.snap.volumes().get(1).map(|v| v.0.key.clone()) {
             app.select(&k)
         }
         match value("--effects").as_ref().and_then(|v| v.to_str()) {

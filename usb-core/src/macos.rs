@@ -107,9 +107,6 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
     for node in tree.as_array().into_iter().flatten() {
         collect_media(node, 0, &mut locations)
     }
-    if locations.is_empty() {
-        return Ok(vec![]);
-    }
     let mut result = HashMap::new();
     let mut opened = Vec::new();
     for entry in std::fs::read_dir("/Volumes")?.flatten() {
@@ -121,8 +118,10 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         let Ok(d) = query("/usr/sbin/diskutil", &["info", "-plist", mount]) else {
             continue;
         };
+        // The slot of the computer itself, which is a part of its inside.
+        let slot = string(&d, "BusProtocol") == "Secure Digital";
         if string(&d, "MountPoint") != mount
-            || get(&d, "Internal").and_then(Value::as_boolean) != Some(false)
+            || !slot && get(&d, "Internal").and_then(Value::as_boolean) != Some(false)
         {
             continue;
         }
@@ -140,8 +139,10 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             continue;
         };
         let name = format!("disk{disk}");
-        let Some(loc) = locations.get(&name).or_else(|| locations.get(part)) else {
-            continue;
+        let loc = match locations.get(&name).or_else(|| locations.get(part)) {
+            Some(loc) => loc.to_string(),
+            None if slot => String::new(),
+            None => continue,
         };
         opened.push(part.to_owned());
         let uuid = string(&d, "VolumeUUID");
@@ -150,11 +151,15 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         }
         let stats = fs2::statvfs(&path)?;
         let b = result.entry(name.clone()).or_insert_with(|| Block {
-            owner: loc.to_string(),
+            card: slot.then(|| sd::Slot {
+                instance: format!("SD-{uuid}"),
+                name: string(&d, "MediaName").into(),
+                size: number(&d, "TotalSize").unwrap_or(0),
+                ..Default::default()
+            }),
+            owner: loc.clone(),
             disk: name,
-            mounts: vec![],
-            parts: vec![],
-            protected: false,
+            ..Default::default()
         });
         b.mounts.push(Volume {
             drive: mount.into(),
@@ -175,12 +180,11 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             system: false,
         });
     }
-    let list = query(
-        "/usr/sbin/diskutil",
-        &["list", "-plist", "external", "physical"],
-    );
+    let args = ["list", "-plist", "external", "physical"];
+    let list = (!locations.is_empty()).then(|| query("/usr/sbin/diskutil", &args));
     for disk in list
         .iter()
+        .flatten()
         .flat_map(|l| children(l, "AllDisksAndPartitions"))
     {
         let name = string(disk, "DeviceIdentifier").to_owned();
@@ -191,15 +195,26 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         let b = result.entry(name.clone()).or_insert_with(|| Block {
             owner: loc.to_string(),
             disk: name,
-            mounts: vec![],
-            parts: vec![],
-            protected: false,
+            ..Default::default()
         });
         b.parts = parts
     }
     Ok(result.into_values().collect())
 }
-pub(super) fn eject(b: &Block) -> io::Result<()> {
+/// Volumes appear in one folder, whatever they come from.
+pub(super) fn media() -> Vec<String> {
+    let entries = std::fs::read_dir("/Volumes")
+        .into_iter()
+        .flatten()
+        .flatten();
+    let mut all: Vec<_> = entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all
+}
+/// The same command takes a card out of a reader and a stick out of a port.
+pub(super) fn eject(b: &Block, _: bool) -> io::Result<()> {
     if Command::new("/usr/sbin/diskutil")
         .args(["eject", &b.disk])
         .status()?

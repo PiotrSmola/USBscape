@@ -6,16 +6,22 @@ mod advice;
 mod ffi;
 mod kind;
 mod partition;
+mod sd;
 mod thunderbolt;
 #[cfg(unix)]
 mod unix;
 pub use advice::Advice;
 #[cfg(windows)]
-pub use ffi::{capture, details, eject, free_space, holders, volume_info, watch};
+pub use ffi::{
+    capture, details, eject, eject_card, free_space, holders, media, volume_info, watch,
+};
 pub use kind::Kind;
 pub use partition::Partition;
+pub use sd::Card;
 #[cfg(unix)]
-pub use unix::{capture, details, eject, free_space, holders, volume_info, watch};
+pub use unix::{
+    capture, details, eject, eject_card, free_space, holders, media, volume_info, watch,
+};
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Speed {
@@ -106,6 +112,14 @@ pub struct Identity {
     pub hears: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plays: bool,
+    /// A network card without a cable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub radio: bool,
+    /// Drives of this device that have no medium inside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Card>,
     pub volumes: Vec<Volume>,
     /// The rest of the disk, which this system does not open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -123,6 +137,9 @@ pub struct Device {
     pub status: u32,
     pub descriptor: Vec<u8>,
     pub hub: Option<Hub>,
+    /// What it is, once that is known.
+    #[serde(skip)]
+    pub sort: Option<Kind>,
 }
 impl Identity {
     /// Free and total bytes of all volumes together. Volumes that share one
@@ -646,6 +663,7 @@ impl RawPort {
                 status: code,
                 descriptor: d[4..22].to_vec(),
                 hub: self.child.as_ref().map(RawHub::decode),
+                sort: None,
             };
             if dev.id.name.is_empty() {
                 dev.id.name = format!("USB {}", dev.hardware_id())
@@ -710,14 +728,18 @@ impl RawHub {
 }
 impl Capture {
     pub fn decode(&self, generation: u64) -> Snapshot {
+        fn sort(hub: &mut Hub) {
+            for d in hub.ports.iter_mut().filter_map(|p| p.device.as_mut()) {
+                d.sort = Some(d.sorted());
+                d.hub.iter_mut().for_each(sort);
+            }
+        }
+        let roots = self.roots.iter().map(RawHub::decode);
+        let mut roots: Vec<_> = roots.chain(self.native.iter().cloned()).collect();
+        roots.iter_mut().for_each(sort);
         Snapshot {
             generation,
-            roots: self
-                .roots
-                .iter()
-                .map(RawHub::decode)
-                .chain(self.native.iter().cloned())
-                .collect(),
+            roots,
             warnings: self.warnings.clone(),
         }
     }

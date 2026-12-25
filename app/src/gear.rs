@@ -21,7 +21,7 @@ impl Test {
             Kind::Mouse => Some(Self::Mouse),
             Kind::Keyboard => Some(Self::Keys),
             Kind::Microphone => Some(Self::Mic),
-            Kind::Audio => Some(Self::Sound),
+            Kind::Audio | Kind::Speaker | Kind::SoundCard => Some(Self::Sound),
             _ => None,
         }
     }
@@ -335,7 +335,7 @@ impl App {
         let ports = self.snap.ports();
         let of = |p: &&Port| {
             let d = p.device.as_ref()?;
-            let ok = d.kind() == test.kind() && !d.failed();
+            let ok = Test::of(d.kind()) == Some(test) && !d.failed();
             ok.then(|| (p.key.clone(), d.id.name.clone(), (d.vid, d.pid)))
         };
         ports.iter().filter_map(of).collect()

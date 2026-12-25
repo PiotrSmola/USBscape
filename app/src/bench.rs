@@ -201,7 +201,12 @@ pub fn metrics(p: &Painter, r: Rect, report: &Report, speed: Speed, l: Lang, pal
     order.sort_by_key(|m| (m.block == 4096, std::cmp::Reverse(m.queue), m.write));
     let gap = 40.;
     let w = (r.width() - gap) * 0.5;
-    let top = speed.reference_mbs().max(0.1);
+    let best = report.metrics.iter().map(|m| m.mbs).fold(0.1, f64::max);
+    let top = match speed {
+        // Against each other when the link says nothing.
+        Speed::Unknown => best * 1.1,
+        s => s.reference_mbs(),
+    };
     let mut y = r.top();
     for pair in order.chunks(2).take(2) {
         let main = pair[0].block != 4096;
@@ -331,6 +336,12 @@ pub fn verdict(t: &Record, max: Option<Speed>, l: Lang) -> Verdict {
             "Wszystko, co zostało zapisane, wróciło bez zmian.",
         )
         .into()
+    } else if t.speed == Speed::Unknown {
+        l.t(
+            "The system does not report how fast this connection can be, so there is no limit to compare with.",
+            "System nie podaje, ile potrafi to złącze, więc nie ma do czego porównać wyniku.",
+        )
+        .into()
     } else if matches!(r.grade(t.speed), Grade::Average | Grade::Slow) {
         l.t(
             "The link has room to spare, so the drive itself sets the pace.",
@@ -378,7 +389,11 @@ pub fn headline(p: &Painter, r: Rect, y: f32, v: &Verdict, pal: Palette) -> f32 
 impl App {
     pub fn bench_view(&mut self, ui: &mut Ui, r: Rect) {
         let snap = self.snap.clone();
-        let volumes = snap.volumes();
+        let mut volumes = snap.volumes();
+        if self.bench.mode == Mode::Cable {
+            // Nothing to compare in a slot without a cable.
+            volumes.retain(|v| !v.0.slot())
+        }
         if !volumes.iter().any(|v| v.2.guid == self.bench.target)
             && let Some(v) = volumes.first()
             && self.bench.active.is_none()
@@ -461,7 +476,7 @@ impl App {
                     );
                     (s, pal.warn)
                 } else {
-                    let s = format!("{free}, {}, {}", d.speed.label(), v.fs);
+                    let s = format!("{free}, {}, {}", l.link(d), v.fs);
                     (s, pal.sub)
                 };
                 let name = format!("{}  {}", d.id.name, v.drive);

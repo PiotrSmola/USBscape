@@ -16,6 +16,8 @@ const NEXT: f32 = 356.;
 const ITEM: Vec2 = vec2(252., 56.);
 const NOTE: Vec2 = vec2(268., 56.);
 const GAP: f32 = 16.;
+/// Between controllers that stand side by side.
+const ASIDE: f32 = 64.;
 
 struct Row<'a> {
     /// More than one entry stands for a run of free sockets.
@@ -102,21 +104,67 @@ fn tall(rows: usize) -> f32 {
         HEAD + rows as f32 * PITCH + FOOT
     }
 }
+impl End {
+    fn width(self) -> f32 {
+        match self {
+            End::Device => ITEM.x,
+            End::Advice => NOTE.x,
+            End::Hub => SLAB,
+        }
+    }
+}
 impl<'a> Plan<'a> {
-    fn new(s: &'a Snapshot, rules: &Rules) -> Self {
+    /// `room` is what the window has for the map.
+    fn new(s: &'a Snapshot, rules: &Rules, room: Vec2) -> Self {
         let mut plan = Self::default();
         let mut y = 0.;
+        // Where each controller starts: its height, first slab and first cable.
+        let mut starts = Vec::new();
         for (i, h) in s.roots.iter().enumerate() {
             let rows = rules.rows(h);
             if rows.is_empty() && rules.map.disks {
                 continue;
             }
+            starts.push((y, plan.slabs.len(), plan.cables.len()));
             let mut free = vec![y; 12];
             plan.hub(h, None, i, rows, rules, 0, y, &mut free);
             y = free.iter().copied().fold(y, f32::max) + GAP;
         }
         plan.size.y = (y - GAP * 2.).max(60.);
+        plan.fold(&starts, room);
         plan
+    }
+    /// Moves the lower controllers next to the upper ones where that lets the
+    /// map be larger.
+    fn fold(&mut self, starts: &[(f32, usize, usize)], room: Vec2) {
+        let zoom = |size: Vec2| (room / size).min_elem().min(1.);
+        let width = |plan: &Self, slabs: std::ops::Range<usize>, cables: std::ops::Range<usize>| {
+            let slabs = plan.slabs[slabs].iter().map(|s| s.rect.right());
+            let ends = plan.cables[cables].iter().map(|c| c.to.x + c.end.width());
+            slabs.chain(ends).fold(0., f32::max)
+        };
+        let splits = starts.iter().skip(1).map(|&(y, slab, cable)| {
+            let left = width(self, 0..slab, 0..cable) + ASIDE;
+            let right = width(self, slab..self.slabs.len(), cable..self.cables.len());
+            let size = vec2(left + right, (y - GAP * 2.).max(self.size.y - y));
+            (size, vec2(left, -y), slab, cable)
+        });
+        let best = splits.max_by(|a, b| zoom(a.0).total_cmp(&zoom(b.0)));
+        let Some((size, by, slab, cable)) = best else {
+            return;
+        };
+        if zoom(size) < zoom(self.size) * 1.08 {
+            return;
+        }
+        self.size = size;
+        for s in &mut self.slabs[slab..] {
+            s.rect = s.rect.translate(by);
+            s.rows.iter_mut().for_each(|r| r.pos += by);
+        }
+        for c in &mut self.cables[cable..] {
+            c.to += by;
+            c.from = c.from.map(|f| f + by);
+        }
     }
     /// `free` is the first unused height of every column.
     #[allow(clippy::too_many_arguments)]
@@ -193,12 +241,7 @@ impl<'a> Plan<'a> {
                 to: pos2(left, y + anchor),
             });
             free[next] = y + h + GAP;
-            let wide = match end {
-                End::Device => ITEM.x,
-                End::Advice => NOTE.x,
-                End::Hub => SLAB,
-            };
-            self.size.x = self.size.x.max(left + wide);
+            self.size.x = self.size.x.max(left + end.width());
             if let (End::Hub, Some(d), Some((sub, rows))) =
                 (end, port.device.as_ref(), rules.inside(port))
             {
@@ -365,7 +408,10 @@ impl App {
             expert: self.settings.expert,
             targets,
         };
-        let plan = Plan::new(&snap, &rules);
+        // Without a look at the pane on the right, or the map would jump
+        // whenever that opens.
+        let side = vec2(28. + 24. + 20. + INSPECTOR, TOP + 84.);
+        let plan = Plan::new(&snap, &rules, r.size() - side);
         self.map = state;
         self.map_moves(ui, r, &plan, busy);
         let z = self.map.zoom;
@@ -638,7 +684,7 @@ impl App {
                 } else {
                     Plugged::Plug(color(port))
                 };
-                socket(&q, zoomed(socket_at), plugged, self.oval(port), pal);
+                socket(&q, zoomed(socket_at), plugged, self.form(port), pal);
                 let (number, label) = name.split_once(", ").unwrap_or((&name, ""));
                 let state = if port.error.is_some() {
                     l.t("no access", "brak dostępu")
@@ -792,7 +838,8 @@ impl App {
             let can = l.t("can do", "potrafi");
             format!("{now}, {can} {}", d.max_speed.label())
         } else {
-            now.into()
+            let class = d.id.card.as_ref().map_or("", |c| &c.class);
+            format!("{} {class}", l.link(d)).trim_end().into()
         }
     }
     fn zoom_at(&mut self, center: Vec2, by: f32) {
@@ -1037,22 +1084,30 @@ mod tests {
             expert: true,
             targets: HashSet::new(),
         };
-        let plan = Plan::new(&s, &rules);
-        let rows: Vec<_> = plan.slabs.iter().flat_map(|s| &s.rows).collect();
-        assert_eq!(rows.len(), s.ports().len());
-        let device = |c: &Cable| Rect::from_min_size(c.to - vec2(0., ITEM.y * 0.5), ITEM);
-        let ends = plan.cables.iter().filter(|c| c.end == End::Device);
-        let all: Vec<Rect> = plan
-            .slabs
-            .iter()
-            .map(|s| s.rect)
-            .chain(ends.map(device))
-            .collect();
-        for (i, a) in all.iter().enumerate() {
-            for b in &all[i + 1..] {
-                assert!(!a.shrink(1.).intersects(*b), "{a:?} {b:?}");
+        let alone = Plan::new(&s, &rules, vec2(600., 5000.));
+        assert!(alone.slabs.iter().all(|s| s.rect.left() % NEXT == 0.));
+        // A wide window has both controllers next to each other.
+        let aside = Plan::new(&s, &rules, vec2(4000., 1000.));
+        assert!(aside.size.x > alone.size.x && aside.size.y < alone.size.y);
+        for plan in [alone, aside] {
+            let rows: Vec<_> = plan.slabs.iter().flat_map(|s| &s.rows).collect();
+            assert_eq!(rows.len(), s.ports().len());
+            let device = |c: &Cable| Rect::from_min_size(c.to - vec2(0., ITEM.y * 0.5), ITEM);
+            let ends = plan.cables.iter().filter(|c| c.end == End::Device);
+            let all: Vec<Rect> = plan
+                .slabs
+                .iter()
+                .map(|s| s.rect)
+                .chain(ends.map(device))
+                .collect();
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    assert!(!a.shrink(1.).intersects(*b), "{a:?} {b:?}");
+                }
+                assert!(
+                    a.top() >= 0. && a.right() <= plan.size.x && a.bottom() <= plan.size.y + 1.
+                );
             }
-            assert!(a.top() >= 0. && a.right() <= plan.size.x && a.bottom() <= plan.size.y + 1.);
         }
     }
     #[test]

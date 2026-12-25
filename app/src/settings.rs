@@ -219,7 +219,7 @@ impl App {
                 p.rect_filled(area, 10, pal.hover);
             }
             let at = Rect::from_center_size(c - vec2(0., 10.), vec2(46., 20.));
-            socket(&p, at, plugged, self.oval(port), pal);
+            socket(&p, at, plugged, self.form(port), pal);
             let name = self.port_name(port);
             let g = galley(&p, &name, 12., port.device.is_some(), pal.ink, 128.);
             p.galley(c + vec2(g.size().x * -0.5, 6.), g, pal.ink);

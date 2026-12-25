@@ -1,7 +1,7 @@
 //! The right-hand pane: a device, a free socket, or the port assistant.
 use crate::{art::*, icons::*, theme::*, widgets::*, *};
 use egui::*;
-use usb_core::{Device, Port};
+use usb_core::{Device, Kind, Port};
 
 impl App {
     pub fn inspector(&mut self, ui: &mut Ui, r: Rect) {
@@ -80,7 +80,7 @@ impl App {
                 }
             }
             if self.can_eject(d) {
-                let name = l.t("Eject safely", "Wysuń bezpiecznie");
+                let name = self.eject_name(d);
                 let at = pos2(r.left(), foot);
                 if link(ui, "eject", at, name, pal.ink).clicked() {
                     self.eject(d)
@@ -124,10 +124,14 @@ impl App {
                 };
                 y += para(&p, pos2(r.left(), y), &s, 13., true, r.width(), pal.warn) + 6.;
             }
-            let bar = rect(r.left(), y + 8., r.width(), 44.);
-            let most = if d.limited() { d.max_speed } else { d.speed };
-            speed_cable(&p, bar, d.speed, most, pal);
-            y += 70.;
+            if d.kind() == Kind::Card {
+                y += 14.
+            } else {
+                let bar = rect(r.left(), y + 8., r.width(), 44.);
+                let most = if d.limited() { d.max_speed } else { d.speed };
+                speed_cable(&p, bar, d.speed, most, pal);
+                y += 70.;
+            }
             let many = d.id.volumes.len() > 1;
             for v in &d.id.volumes {
                 let label = match v.label.as_str() {
@@ -146,6 +150,13 @@ impl App {
                 y += 20.;
             }
             let mut rows = Vec::new();
+            if let Some(c) = &d.id.card {
+                let kind = format!("{} {}", c.kind, c.class);
+                rows.push((l.t("Card", "Karta"), kind.trim().into()));
+                if !c.made.is_empty() {
+                    rows.push((l.t("Made in", "Wyprodukowana"), c.made.clone()));
+                }
+            }
             let mut systems: Vec<_> = d.id.volumes.iter().map(|v| v.fs.as_str()).collect();
             systems.dedup();
             if !systems.is_empty() {
@@ -353,10 +364,11 @@ impl App {
     fn free(&mut self, ui: &mut Ui, r: Rect, port: &Port) -> f32 {
         let (l, pal) = (self.lang, self.pal);
         let p = ui.painter().clone();
-        let kind = if self.oval(port) { "USB-C" } else { "USB-A" };
+        let form = self.form(port);
+        let kind = if form == Form::C { "USB-C" } else { "USB-A" };
         let mut y = self.heading(&p, r, r.top(), &self.port_name(port), kind) + 22.;
         let at = rect(r.left() + 1., y, 124., 54.);
-        socket(&p, at, Plugged::Nothing(port.usb3), self.oval(port), pal);
+        socket(&p, at, Plugged::Nothing(port.usb3), form, pal);
         y += 74.;
         let (title, body) = if let Some(e) = port.error {
             let s = l.t(

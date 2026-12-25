@@ -121,12 +121,80 @@ pub fn capture(pl: bool) -> Capture {
     inner.ports[0].device = Some(dev(net, 9, Super, &[[2, 13, 0]], 240));
     let sound = l.t("Headset", "Słuchawki");
     inner.ports[1].device = Some(dev(sound, 10, Full, &[[1, 1, 0]], 100));
+    let card = l.t("USB audio interface", "Interfejs audio USB");
+    let ends = [[1, 1, 0], [1, 2, 0]];
+    inner.ports[2].device = Some(dev(card, 11, High, &ends, 480));
     dock.hub = Some(inner);
     b.ports[1].device = Some(dock);
+    // A card in the slot of the computer itself, which is no USB device.
+    let mut slot = hub("Memory card", "cards", 1);
+    slot.usb3 = false;
+    slot.ports[0].key = "cards#1".into();
+    let name = l.t("SD card 128 GB", "Karta SD 128 GB");
+    let mut card = disk(name, 12, "G:", Unknown, 128_000_000_000, 71_500_000_000, 0);
+    card.id.volumes[0].label = l.t("CAMERA", "APARAT").into();
+    card.id.class = "Memory card".into();
+    (card.vid, card.pid) = (0, 0);
+    card.id.facts = Some(Details {
+        serial: "1A2B3C4D".into(),
+        ..Default::default()
+    });
+    card.id.card = Some(Card {
+        kind: "SDXC".into(),
+        class: "V30 A2".into(),
+        made: "03/2026".into(),
+    });
+    slot.ports[0].device = Some(card);
     Capture {
-        native: vec![a, b],
+        native: vec![a, b, slot],
         ..Default::default()
     }
+}
+/// One device of every kind, for tests of the pictures and words.
+#[cfg(test)]
+pub fn gallery(pl: bool) -> Capture {
+    let mut c = capture(pl);
+    let mut hub = c.native.remove(1);
+    let like = hub.ports[0].device.clone().unwrap();
+    let kinds: [(&str, u16, &[[u8; 3]]); 14] = [
+        ("Archer T3U Wireless", 0, &[[255, 255, 255]]),
+        ("Scarlett 2i2", 0, &[[1, 1, 0]]),
+        ("USB Speakers", 0, &[[1, 1, 0]]),
+        ("MIDI Keys", 0, &[[1, 3, 0]]),
+        ("HDMI Capture", 0, &[[14, 1, 0]]),
+        ("Flatbed Scanner", 0, &[[255, 0, 0]]),
+        ("Pen", 0x056a, &[[3, 1, 2]]),
+        ("DisplayLink Dock", 0x17e9, &[[255, 0, 0]]),
+        ("Security Key", 0, &[[3, 0, 0]]),
+        ("MYSTIC LIGHT", 0, &[[3, 0, 0]]),
+        ("USB 3.0 Card Reader", 0, &[[8, 6, 80]]),
+        ("Bluetooth Radio", 0, &[[0xe0, 1, 1]]),
+        ("Desk Microphone", 0, &[[1, 1, 0]]),
+        ("Printer", 0, &[[7, 1, 2]]),
+    ];
+    let slot = hub.ports[0].clone();
+    hub.ports.clear();
+    for ((name, vid, codes), n) in kinds.into_iter().zip(1..) {
+        let mut d = like.clone();
+        d.id.volumes.clear();
+        (d.id.name, d.id.codes, d.vid) = (name.into(), codes.to_vec(), vid);
+        d.id.instance = format!("GALLERY{n}");
+        if name.contains("Wireless") {
+            d.id.interfaces.push("Net · wlan0".into())
+        }
+        if name.contains("Card") {
+            d.class = 8;
+            d.id.empty.push("H:".into())
+        }
+        hub.ports.push(Port {
+            key: format!("PCI2#USB({n})"),
+            number: n,
+            device: Some(d),
+            ..slot.clone()
+        });
+    }
+    c.native = vec![hub];
+    c
 }
 /// A computer with one Thunderbolt dock, for tests of the picture.
 #[cfg(test)]

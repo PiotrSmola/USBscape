@@ -141,14 +141,34 @@ impl Lang {
             Kind::Keyboard => self.t("keyboard", "klawiatura"),
             Kind::Gamepad => self.t("gamepad", "pad"),
             Kind::Camera => self.t("camera", "kamera"),
+            Kind::Capture => self.t("video capture", "przechwytywanie obrazu"),
             Kind::Audio => self.t("audio", "dźwięk"),
             Kind::Microphone => self.t("microphone", "mikrofon"),
-            Kind::Network => self.t("network", "sieć"),
+            Kind::Speaker => self.t("speakers", "głośniki"),
+            Kind::SoundCard => self.t("sound card", "karta dźwiękowa"),
+            Kind::Instrument => self.t("instrument, MIDI", "instrument, MIDI"),
+            Kind::Network => self.t("network card", "karta sieciowa"),
+            Kind::Wifi => self.t("Wi-Fi card", "karta Wi-Fi"),
             Kind::Bluetooth => "Bluetooth",
             Kind::Serial => self.t("serial port", "port szeregowy"),
             Kind::Phone => self.t("phone", "telefon"),
             Kind::Printer => self.t("printer", "drukarka"),
+            Kind::Scanner => self.t("scanner", "skaner"),
+            Kind::Tablet => self.t("graphics tablet", "tablet graficzny"),
+            Kind::Display => self.t("display", "monitor"),
+            Kind::Key => self.t("security key", "klucz bezpieczeństwa"),
+            Kind::Lights => self.t("lights and fans", "podświetlenie i wentylatory"),
+            Kind::Reader => self.t("card reader", "czytnik kart"),
+            Kind::Card => self.t("memory card", "karta pamięci"),
             Kind::Other => self.t("device", "urządzenie"),
+        }
+    }
+    /// The speed of a link, or the kind of a card that has none.
+    pub fn link(self, d: &Device) -> &str {
+        match &d.id.card {
+            Some(c) if d.speed == Speed::Unknown => &c.kind,
+            _ if d.empty() && d.kind() == Kind::Reader => self.t("no card", "brak karty"),
+            _ => d.speed.label(),
         }
     }
     /// What to say about the current of a device. The number comes from its USB
@@ -195,6 +215,7 @@ impl Lang {
 impl App {
     fn port_word(&self, p: &Port, usb: &str, plain: &str) -> String {
         let kind = match (p.usb4, p.type_c) {
+            _ if p.slot() => self.lang.t("Slot", "Slot").into(),
             (true, _) => usb.replace("USB-C", "USB4"),
             (_, true) => usb.into(),
             _ => plain.to_owned(),
@@ -205,14 +226,19 @@ impl App {
         }
         s
     }
-    /// Whether to draw it as USB-C. Some boards do not report it, then the name
-    /// a person gave the port counts.
-    pub fn oval(&self, p: &Port) -> bool {
+    /// How to draw a socket. Some boards do not report USB-C, then the name a
+    /// person gave the port counts.
+    pub fn form(&self, p: &Port) -> crate::art::Form {
+        use crate::art::Form;
         let named = |l: &storage::Label| {
             let name = l.name.to_lowercase().replace(['-', ' '], "");
             ["usbc", "typec", "typc"].iter().any(|w| name.contains(w))
         };
-        p.type_c || self.labels.get(&p.key).is_some_and(named)
+        match p.type_c || self.labels.get(&p.key).is_some_and(named) {
+            _ if p.slot() => Form::Slot,
+            true => Form::C,
+            false => Form::A,
+        }
     }
     pub fn port_name(&self, p: &Port) -> String {
         self.port_word(p, "USB-C", "Port")
@@ -296,6 +322,40 @@ impl App {
             return Tip {
                 title,
                 body: tip.body,
+            };
+        }
+        if d.empty() {
+            let (title, body) = if d.kind() == Kind::Reader {
+                (
+                    l.t("No card inside.", "Brak karty."),
+                    l.t(
+                        "Put one in and it shows up here by itself.",
+                        "Włóż kartę, a sama się tu pojawi.",
+                    ),
+                )
+            } else {
+                (
+                    l.t("Reports no memory.", "Nie zgłasza pamięci."),
+                    l.t(
+                        "The computer sees the device but nothing to read in it. A card reader without a card looks like this, and so does a stick with broken memory.",
+                        "Komputer widzi urządzenie, ale nic do odczytania w środku. Tak wygląda czytnik bez karty, a także pendrive z uszkodzoną pamięcią.",
+                    ),
+                )
+            };
+            return Tip {
+                title: title.into(),
+                body: body.into(),
+            };
+        }
+        if d.kind() == Kind::Card {
+            return Tip {
+                title: l.t("The card is ready.", "Karta jest gotowa.").into(),
+                body: l
+                    .t(
+                        "It sits in the computer's own slot, so USB does not limit it. The system does not report the speed of this slot.",
+                        "Siedzi w czytniku komputera, więc USB jej nie ogranicza. System nie podaje prędkości tego czytnika.",
+                    )
+                    .into(),
             };
         }
         if d.speed == Speed::Unknown {
@@ -488,6 +548,11 @@ impl App {
         if h.thunderbolt {
             return ("Thunderbolt".into(), h.name.clone());
         }
+        if h.slots() {
+            let title = l.t("Memory cards", "Karty pamięci");
+            let note = l.t("the computer's own slot", "czytnik w komputerze");
+            return (title.into(), note.into());
+        }
         let maker = |h: &Hub| {
             let named = controller(&h.name).0;
             let chip = h.chip.filter(|_| named.is_empty());
@@ -498,7 +563,7 @@ impl App {
         // Which one of several from the same maker.
         let roots = self.snap.roots.iter().enumerate();
         let same: Vec<_> = roots
-            .filter(|(_, r)| !r.thunderbolt && maker(r) == own)
+            .filter(|(_, r)| !r.thunderbolt && !r.slots() && maker(r) == own)
             .map(|(i, _)| i)
             .collect();
         let title = if own.is_empty() {

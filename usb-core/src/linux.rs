@@ -182,6 +182,15 @@ pub(super) fn enrich(d: &DeviceInfo, dev: &mut Device, id: &mut Identity, facts:
             }
             id.driver.push_str(&driver);
         }
+        for card in fs::read_dir(path.join("net"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = card.file_name().to_string_lossy().into_owned();
+            id.interfaces.push(format!("Net · {name}"));
+            id.radio |= card.path().join("phy80211").exists();
+        }
         for item in fs::read_dir(path).into_iter().flatten().flatten() {
             if item.file_name().to_string_lossy().starts_with("tty") {
                 id.interfaces
@@ -218,6 +227,45 @@ fn unopened(disk: &Value) -> Vec<Partition> {
         })
         .collect()
 }
+/// A memory card by its folder in sysfs. Storage soldered to the board is on the
+/// same bus, but calls itself MMC.
+fn card(dir: &Path, size: u64) -> Option<sd::Slot> {
+    if read(dir, "type") != "SD" {
+        return None;
+    }
+    let id = |key: &str| u32::from_str_radix(read(dir, key).trim_start_matches("0x"), 16).ok();
+    let serial = read(dir, "serial");
+    Some(sd::Slot {
+        instance: format!("SD-{}", read(dir, "cid")),
+        serial: serial.trim_start_matches("0x").to_uppercase(),
+        maker: id("manfid").and_then(|n| u8::try_from(n).ok()),
+        name: read(dir, "name"),
+        size,
+        card: Card {
+            class: sd::classes(&read(dir, "ssr")),
+            made: read(dir, "date"),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+/// Which cards are in, how big every drive is, and what is mounted. The desktop
+/// mounts a drive some time after it appears.
+pub(super) fn media() -> Vec<String> {
+    let mut all = Vec::new();
+    for e in fs::read_dir("/sys/block").into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("sd") || name.starts_with("mmcblk") {
+            all.push(format!("{name} {}", read(&e.path(), "size")))
+        }
+    }
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let ours = |l: &&str| l.starts_with("/dev/sd") || l.starts_with("/dev/mmcblk");
+    let place = |l: &str| l.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    all.extend(mounts.lines().filter(ours).map(place));
+    all.sort();
+    all
+}
 pub(super) fn blocks() -> io::Result<Vec<Block>> {
     let output = Command::new("lsblk")
         .args([
@@ -232,22 +280,31 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
     }
     let data: Value = serde_json::from_slice(&output.stdout)?;
     let mut result = vec![];
-    for disk in list(&data["blockdevices"]).filter(|d| d["tran"] == "usb" && d["type"] == "disk") {
-        let path = Path::new("/sys/class/block")
-            .join(attr(disk, "name"))
-            .canonicalize()?;
-        let Some(usb) = path
-            .ancestors()
-            .find(|p| p.join("idVendor").is_file() && p.join("idProduct").is_file())
-        else {
-            continue;
+    for disk in list(&data["blockdevices"]).filter(|d| d["type"] == "disk") {
+        let name = attr(disk, "name");
+        let path = Path::new("/sys/class/block").join(name);
+        let size = disk["size"].as_u64().unwrap_or(0);
+        let card = if name.starts_with("mmcblk") {
+            card(&path.join("device"), size)
+        } else {
+            None
         };
+        if disk["tran"] != "usb" && card.is_none() {
+            continue;
+        }
+        let path = path.canonicalize()?;
+        let usb = path
+            .ancestors()
+            .find(|p| p.join("idVendor").is_file() && p.join("idProduct").is_file());
+        if usb.is_none() && card.is_none() {
+            continue;
+        }
         let mut b = Block {
-            owner: usb.to_string_lossy().into(),
+            owner: usb.unwrap_or(Path::new("")).to_string_lossy().into(),
             disk: attr(disk, "path").into(),
-            mounts: vec![],
-            parts: vec![],
-            protected: false,
+            empty: size == 0,
+            card,
+            ..Default::default()
         };
         for part in std::iter::once(disk).chain(list(&disk["children"])) {
             if !matches!(attr(part, "type"), "disk" | "part") || part["ro"] == true {
@@ -299,7 +356,8 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
     }
     Ok(result)
 }
-pub(super) fn eject(b: &Block) -> io::Result<()> {
+/// Takes the power from a device. A reader keeps it when only its card goes.
+pub(super) fn eject(b: &Block, card: bool) -> io::Result<()> {
     for v in &b.mounts {
         let part = Command::new("findmnt")
             .args(["-n", "-o", "SOURCE", "--mountpoint", &v.drive])
@@ -319,6 +377,9 @@ pub(super) fn eject(b: &Block) -> io::Result<()> {
         {
             return Err(io::Error::other("udisksctl unmount"));
         }
+    }
+    if card {
+        return Ok(());
     }
     if Command::new("udisksctl")
         .args([
@@ -372,6 +433,30 @@ mod tests {
         assert!(names.iter().any(|n| n == me.trim()), "{names:?}");
         drop(f);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn cards_but_no_soldered_storage() {
+        let dir = std::env::temp_dir().join(format!("usbscape-card-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let put = |key: &str, v: &str| std::fs::write(dir.join(key), v).unwrap();
+        put("type", "MMC\n");
+        assert!(super::card(&dir, 1).is_none());
+        for (key, v) in [
+            ("type", "SD\n"),
+            ("name", "SU08G\n"),
+            ("manfid", "0x000003\n"),
+            ("serial", "0x1a2b3c4d\n"),
+            ("date", "03/2024\n"),
+        ] {
+            put(key, v)
+        }
+        let s = super::card(&dir, 7_948_206_080).unwrap();
+        assert_eq!((s.name.as_str(), s.maker), ("SU08G", Some(3)));
+        assert_eq!((s.serial.as_str(), s.size), ("1A2B3C4D", 7_948_206_080));
+        assert_eq!(s.card.made, "03/2024");
+        std::fs::remove_dir_all(dir).unwrap();
+        // Without any change the answer has to stay the same.
+        assert_eq!(super::media(), super::media());
     }
     #[test]
     fn allow_external_mounts_only() {

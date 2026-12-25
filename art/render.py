@@ -24,7 +24,8 @@ def reset(size, samples):
     s.cycles.use_denoising = True
     s.render.film_transparent = True
     s.render.resolution_x, s.render.resolution_y = size
-    s.render.image_settings.file_format = "PNG"
+    s.render.image_settings.file_format = "WEBP"
+    s.render.image_settings.quality = 90
     s.render.image_settings.color_mode = "RGBA"
     s.view_settings.view_transform = "Khronos PBR Neutral"
     w = bpy.data.worlds.new("w")
@@ -561,6 +562,27 @@ def hub():
     cord([(-1.5, 0, 0.19), (-1.72, 0, 0.18), (-1.9, 0.25, 0.12), (-1.85, 0.6, 0.06)], 0.058, RUBBER())
 
 
+def picture(at, size, corner, turn, stand=0.9):
+    """A lit screen with a soft picture on it."""
+    m = mat((0, 0, 0), 0, 0.2)
+    t = m.node_tree
+    where, ramp = t.nodes.new("ShaderNodeTexCoord"), t.nodes.new("ShaderNodeValToRGB")
+    wave = t.nodes.new("ShaderNodeTexNoise")
+    wave.inputs["Scale"].default_value, wave.inputs["Detail"].default_value = 1.1, 0
+    wave.inputs["Distortion"].default_value = 1.4
+    t.links.new(where.outputs["Object"], wave.inputs[0])
+    t.links.new(wave.outputs[0], ramp.inputs[0])
+    e = ramp.color_ramp.elements
+    e[0].position, e[0].color = 0.30, (0.01, 0.03, 0.16, 1)
+    e[1].position, e[1].color = 0.72, (1.0, 0.45, 0.20, 1)
+    for place, c in ((0.44, (0.02, 0.22, 0.62, 1)), (0.56, (0.10, 0.68, 0.72, 1))):
+        e.new(place).color = c
+    b = t.nodes["Principled BSDF"]
+    t.links.new(ramp.outputs[0], b.inputs["Emission Color"])
+    b.inputs["Emission Strength"].default_value = stand
+    slab(at, size, corner, m, 0, turn)
+
+
 def phone():
     """Two views of one phone: the back with a wide camera plateau, and the screen."""
     body = mat((0.035, 0.075, 0.16), 0.9, 0.34)
@@ -583,23 +605,7 @@ def phone():
     x0, y0 = 0.62, 0.55
     slab((x0, y0, h / 2), (w, h, 0.14), 0.235, body, 0.035, turn)
     slab((x0, y0 - 0.072, h / 2), (w - 0.05, h - 0.05, 0.008), 0.215, BLACK(), 0.002, turn)
-    m = mat((0, 0, 0), 0, 0.2)
-    t = m.node_tree
-    where, ramp = t.nodes.new("ShaderNodeTexCoord"), t.nodes.new("ShaderNodeValToRGB")
-    wave, part = t.nodes.new("ShaderNodeTexNoise"), t.nodes.new("ShaderNodeSeparateXYZ")
-    wave.inputs["Scale"].default_value, wave.inputs["Detail"].default_value = 1.1, 0
-    wave.inputs["Distortion"].default_value = 1.4
-    t.links.new(where.outputs["Object"], wave.inputs[0])
-    t.links.new(wave.outputs[0], ramp.inputs[0])
-    e = ramp.color_ramp.elements
-    e[0].position, e[0].color = 0.30, (0.01, 0.03, 0.16, 1)
-    e[1].position, e[1].color = 0.72, (1.0, 0.45, 0.20, 1)
-    for at, c in ((0.44, (0.02, 0.22, 0.62, 1)), (0.56, (0.10, 0.68, 0.72, 1))):
-        e.new(at).color = c
-    b = t.nodes["Principled BSDF"]
-    t.links.new(ramp.outputs[0], b.inputs["Emission Color"])
-    b.inputs["Emission Strength"].default_value = 0.9
-    slab((x0, y0 - 0.078, h / 2), (w - 0.12, h - 0.12, 0.004), 0.185, m, 0, turn)
+    picture((x0, y0 - 0.078, h / 2), (w - 0.12, h - 0.12, 0.004), 0.185, turn)
     slab((x0, y0 - 0.082, h - 0.19), (0.30, 0.085, 0.004), 0.042, BLACK(), 0, turn)
 
 
@@ -610,6 +616,231 @@ def printer():
     box((0, -0.69, 0.4), (1.5, 0.05, 0.13), BLACK(), 0.02)
     box((0, -0.95, 0.36), (1.25, 0.66, 0.014), mat((0.92, 0.93, 0.95), 0, 0.6), 0, (0.05, 0, 0))
     slab((-0.66, -0.44, 0.734), (0.36, 0.13, 0.008), 0.04, LED((0.03, 0.55, 0.48)), 0)
+
+
+FACE = (math.pi / 2, 0, 0)
+
+
+def wifi():
+    """A wireless adapter with two antennas folded up."""
+    plug_a((-1.0, 0, 0.17))
+    slab((0.18, 0, 0.17), (1.55, 0.86, 0.32), 0.14, MATTE(), 0.055)
+    slab((0.02, 0, 0.332), (1.0, 0.5, 0.008), 0.10, BLACK(), 0.003)
+    slab((0.34, 0, 0.338), (0.03, 0.2, 0.006), 0.014, LED(), 0)
+    for y in (-0.36, 0.36):
+        cyl((0.78, y, 0.2), 0.115, 0.17, SHELL(), FACE, 0.03)
+        slab((0.80, y, 0.98), (0.2, 0.09, 1.52), 0.044, MATTE(), 0.03, (0, 0.10, 0))
+
+
+def soundcard():
+    """A desktop audio interface: two sockets, two small knobs and a large one."""
+    slab((0, 0, 0.42), (2.6, 1.5, 0.76), 0.16, TITAN(), 0.05)
+    slab((0, -0.755, 0.42), (2.42, 0.6, 0.03), 0.10, BLACK(), 0.01, FACE)
+    for x in (-0.93, -0.35):
+        cyl((x, -0.785, 0.42), 0.215, 0.05, STEEL(), FACE, 0.012)
+        cyl((x, -0.80, 0.42), 0.175, 0.05, MATTE(), FACE, 0.01)
+        cyl((x, -0.826, 0.42), 0.062, 0.012, STEEL(), FACE, 0.004)
+        for a in (90, 210, 330):
+            at = (x + 0.115 * math.cos(math.radians(a)), -0.828, 0.42 + 0.115 * math.sin(math.radians(a)))
+            cyl(at, 0.024, 0.012, BLACK(), FACE, 0)
+    for z in (0.57, 0.27):
+        cyl((0.16, -0.81, z), 0.095, 0.1, ALU(), FACE, 0.02)
+        slab((0.16, -0.864, z + 0.05), (0.018, 0.06, 0.006), 0.008, LED(), 0, FACE)
+    cyl((0.74, -0.772, 0.42), 0.268, 0.02, LED(), FACE, 0.004)
+    cyl((0.74, -0.84, 0.42), 0.235, 0.17, ALU(), FACE, 0.03)
+    slab((0.74, -0.928, 0.53), (0.024, 0.10, 0.006), 0.011, BLACK(), 0, FACE)
+    for x in (-0.95, 0.95):
+        for y in (-0.5, 0.5):
+            cyl((x, y, 0.02), 0.12, 0.05, RUBBER(), bevel=0.01)
+
+
+def speaker():
+    """A pair of small loudspeakers for a desk."""
+    for x, y, turn in ((-0.72, 0, 0.16), (0.72, 0.1, -0.10)):
+        made = set(bpy.context.collection.objects)
+        slab((0, 0, 0.94), (1.04, 0.98, 1.88), 0.15, MATTE(), 0.05)
+        slab((0, -0.495, 0.94), (0.96, 1.80, 0.02), 0.12, SHELL(), 0.008, FACE)
+        for z, r in ((0.62, 0.40), (1.42, 0.19)):
+            cyl((0, -0.51, z), r, 0.05, ALU(), FACE, 0.014)
+            cyl((0, -0.522, z), r * 0.90, 0.04, RUBBER(), FACE, 0.014)
+            cyl((0, -0.535, z), r * 0.70, 0.03, mat((0.16, 0.18, 0.20), 0.7, 0.42), FACE, 0.004, r * 0.60)
+            ball((0, -0.545, z), (r * 0.27, 0.05, r * 0.27), BLACK())
+        if x > 0:
+            cyl((0.32, -0.508, 0.10), 0.026, 0.01, LED(), FACE, 0.003)
+        hold = bpy.data.objects.new("one", None)
+        bpy.context.collection.objects.link(hold)
+        for o in [o for o in bpy.context.collection.objects if o not in made and o is not hold]:
+            o.parent = hold
+        hold.location, hold.rotation_euler = (x, y, 0), (0, 0, turn)
+
+
+def instrument():
+    """A small keyboard for music, with pads and knobs."""
+    slab((0, 0, 0.13), (3.1, 1.5, 0.26), 0.12, MATTE(), 0.04)
+    n = 15
+    wide = 2.86 / n
+    key, sharp = mat((0.72, 0.74, 0.77), 0, 0.3, coat=0.3), BLACK()
+    for i in range(n):
+        x = -1.43 + wide * (i + 0.5)
+        box((x, -0.37, 0.29), (wide * 0.94, 0.72, 0.12), key, 0.014)
+        if i % 7 not in (2, 6) and i < n - 1:
+            box((x + wide / 2, -0.21, 0.385), (wide * 0.52, 0.42, 0.10), sharp, 0.016)
+    for i in range(8):
+        glow = i in (1, 6)
+        m = LED((0.10, 0.45, 1.0) if i == 6 else (0.05, 0.9, 0.72)) if glow else mat((0.10, 0.11, 0.13), 0, 0.55)
+        slab((-1.27 + (i % 4) * 0.27, 0.22 + (i // 4) * 0.27, 0.275), (0.22, 0.22, 0.05), 0.035, m, 0.012)
+    for i in range(6):
+        at = (0.35 + (i % 3) * 0.42, 0.24 + (i // 3) * 0.28)
+        cyl((*at, 0.32), 0.085, 0.14, ALU(), bevel=0.018)
+    slab((-0.05, 0.36, 0.262), (0.3, 0.4, 0.01), 0.03, mat((0.01, 0.012, 0.016), 0, 0.55), 0.002)
+
+
+def capture():
+    """A box that records a picture, with the plug of a screen cable in it."""
+    o = slab((0, 0, 0.22), (1.5, 1.35, 0.42), 0.18, TITAN(), 0.05)
+    cut(o, box((0, -0.6, 0.22), (0.9, 0.5, 0.3), BLACK(), 0))
+    slab((0, 0.05, 0.432), (1.12, 0.9, 0.006), 0.13, mat((0.055, 0.068, 0.09), 1, 0.46), 0.002)
+    cyl((0, 0.05, 0.44), 0.21, 0.008, LED((1, 0.10, 0.07)), bevel=0.002)
+    cyl((0, 0.05, 0.444), 0.165, 0.01, MATTE(), bevel=0.002)
+    cyl((0, 0.05, 0.45), 0.085, 0.01, LED((1, 0.10, 0.07)), bevel=0.002)
+    box((0, -0.66, 0.22), (0.78, 0.5, 0.2), GOLD(), 0.02)
+    slab((0, -1.06, 0.22), (0.96, 0.52, 0.32), 0.09, SHELL(), 0.05)
+    cord([(0, -1.3, 0.22), (0, -1.55, 0.21), (-0.18, -1.82, 0.13), (-0.62, -1.95, 0.09)], 0.085, RUBBER())
+    cord([(0, 0.66, 0.2), (0, 0.9, 0.18), (0.2, 1.12, 0.10), (0.5, 1.15, 0.06)], 0.048, RUBBER())
+
+
+def scanner():
+    """A flat scanner with its lid open and the lamp on its way."""
+    slab((0, 0, 0.13), (2.0, 2.5, 0.24), 0.13, WHITE(), 0.045)
+    slab((0, 0, 0.252), (1.66, 2.12, 0.012), 0.05, mat((0.02, 0.05, 0.07), 0, 0.08, coat=1), 0.003)
+    box((0, 0.25, 0.262), (1.56, 0.085, 0.008), LED((0.55, 0.95, 1.0)), 0)
+    lid = math.radians(72)
+    middle = Vector((-0.98, 0, 0.29)) + Vector((math.cos(lid), 0, math.sin(lid))) * 0.98
+    slab(tuple(middle),
+         (1.96, 2.46, 0.11), 0.13, MATTE(), 0.035, (0, -lid, 0))
+    slab(tuple(middle + Vector((math.sin(lid), 0, -math.cos(lid))) * 0.062), (1.70, 2.16, 0.02), 0.05,
+         mat((0.80, 0.82, 0.85), 0, 0.7), 0.005, (0, -lid, 0))
+    for i in range(3):
+        slab((0.93, -0.98 + i * 0.2, 0.253), (0.07, 0.13, 0.01), 0.03, LED() if i == 0 else ALU(), 0)
+
+
+def tablet():
+    """A drawing tablet with its pen."""
+    slab((0, 0, 0.06), (3.0, 1.95, 0.11), 0.15, MATTE(), 0.035)
+    slab((0.18, 0, 0.117), (2.36, 1.66, 0.006), 0.05, mat((0.045, 0.05, 0.058), 0, 0.62), 0.002)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            x, y = 0.18 + sx * 1.02, sy * 0.68
+            box((x - sx * 0.05, y, 0.122), (0.12, 0.014, 0.004), LED(), 0)
+            box((x, y - sy * 0.05, 0.122), (0.014, 0.12, 0.004), LED(), 0)
+    for i in range(4):
+        slab((-1.25, -0.52 + i * 0.35, 0.122), (0.15, 0.26, 0.02), 0.04, SHELL(), 0.006)
+    way = Vector((math.cos(0.55), math.sin(0.55), 0.0))
+    start = Vector((-0.62, -0.36, 0.0))
+    up = Vector((way.x * 0.88, way.y * 0.88, 0.47)).normalized()
+    turn = up.to_track_quat("Z", "Y").to_euler()
+    at = lambda d: tuple(start + Vector((0, 0, 0.14)) + up * d)
+    cyl(at(0.03), 0.008, 0.08, SHELL(), turn, 0, 0.022)
+    cyl(at(0.20), 0.026, 0.28, SHELL(), turn, 0.0, 0.082)
+    cyl(at(0.92), 0.082, 1.18, MATTE(), turn, 0.0, 0.064)
+    cyl(at(1.54), 0.064, 0.09, ALU(), turn, 0.02, 0.055)
+    slab(tuple(Vector(at(0.60)) + Vector((0, 0, 0.072))), (0.30, 0.055, 0.03), 0.025, ALU(), 0.008,
+         (0, -math.asin(up.z), 0.55))
+
+
+def display():
+    """A thin monitor on a foot."""
+    lean = (math.pi / 2 - 0.06, 0, 0)
+    slab((0, 0, 1.28), (2.9, 1.72, 0.09), 0.10, TITAN(), 0.025, lean)
+    slab((0, -0.05, 1.283), (2.82, 1.64, 0.01), 0.075, BLACK(), 0.002, lean)
+    picture((0, -0.058, 1.29), (2.70, 1.50, 0.004), 0.04, lean)
+    slab((0, 0.18, 0.62), (0.36, 0.12, 1.0), 0.05, ALU(), 0.02)
+    slab((0, 0.12, 0.035), (1.25, 0.86, 0.07), 0.16, TITAN(), 0.025)
+
+
+def key():
+    """A flat key for signing in: contacts at one end, a touch plate in the middle."""
+    dark = MATTE()
+    o = slab((0.32, 0, 0.09), (1.75, 0.92, 0.17), 0.16, dark, 0.04)
+    cut(o, cyl((0.92, 0, 0.09), 0.135, 1, dark, bevel=0))
+    slab((-0.92, 0, 0.09), (0.95, 0.62, 0.17), 0.05, dark, 0.025)
+    for i in range(4):
+        slab((-1.02, -0.21 + i * 0.14, 0.177), (0.60, 0.092, 0.008), 0.016, GOLD(), 0)
+    cyl((0.18, 0, 0.177), 0.265, 0.014, GOLD(), bevel=0.004)
+    cyl((0.18, 0, 0.184), 0.215, 0.012, mat((0.62, 0.40, 0.11), 1, 0.38), bevel=0.003)
+    slab((0.18, 0, 0.192), (0.05, 0.22, 0.004), 0.024, LED(), 0)
+
+
+def lights():
+    """A case fan with a ring of light."""
+    dark = MATTE()
+    o = slab((0, 0, 1.2), (2.4, 2.4, 0.5), 0.22, dark, 0.03, FACE)
+    cut(o, cyl((0, 0, 1.2), 1.08, 2, dark, FACE, 0))
+    colours = [(0.08, 0.30, 1.0), (0.05, 0.85, 0.75), (0.65, 0.12, 0.95)]
+    bpy.ops.mesh.primitive_torus_add(major_radius=1.07, minor_radius=0.045, major_segments=128, minor_segments=16,
+                                     location=(0, -0.235, 1.2), rotation=FACE)
+    ring = mat((0.1, 0.5, 1.0), 0, 0.3, glow=3.2)
+    t = ring.node_tree
+    where, turn, ramp = (t.nodes.new(n) for n in ("ShaderNodeTexCoord", "ShaderNodeTexGradient", "ShaderNodeValToRGB"))
+    turn.gradient_type = "RADIAL"
+    e = ramp.color_ramp.elements
+    e[0].position, e[0].color = 0.0, (*colours[0], 1)
+    e[1].position, e[1].color = 1.0, (*colours[0], 1)
+    e.new(0.35).color, e.new(0.7).color = (*colours[1], 1), (*colours[2], 1)
+    t.links.new(where.outputs["Object"], turn.inputs[0])
+    t.links.new(turn.outputs[0], ramp.inputs[0])
+    t.links.new(ramp.outputs[0], t.nodes["Principled BSDF"].inputs["Emission Color"])
+    finish(bpy.context.object, ring)
+    blade = mat((0.20, 0.23, 0.27), 0, 0.35, coat=0.4)
+    for i in range(9):
+        a = i * 2 * math.pi / 9
+
+        def point(u, v, a=a):
+            r = 0.30 + u * 0.70
+            w = a + u * 0.42 + (v - 0.5) * (0.62 - 0.10 * u)
+            return r * np.cos(w), -0.02 + (v - 0.5) * 0.34, 1.2 + r * np.sin(w)
+        surface(point, np.linspace(0, 1, 24), np.linspace(0, 1, 12), blade)
+    cyl((0, -0.04, 1.2), 0.36, 0.34, dark, FACE, 0.04)
+    cyl((0, -0.215, 1.2), 0.24, 0.012, ALU(), FACE, 0.003)
+    for x in (-1.03, 1.03):
+        for z in (0.17, 2.23):
+            cyl((x, -0.252, z), 0.075, 0.01, STEEL(), FACE, 0.002)
+
+
+def memory(at, rot=0.0, scale=1.0):
+    """An SD card lying on its back, contacts away from the corner that is cut."""
+    x, y, z = at
+    made = set(bpy.context.collection.objects)
+    body = mat((0.022, 0.05, 0.115), 0, 0.42)
+    o = slab((0, 0, 0), (1.2, 1.6, 0.11), 0.055, body, 0.018)
+    cut(o, box((0.62, 0.82, 0), (0.42, 0.42, 1), body, 0, (0, 0, math.pi / 4)))
+    slab((0, -0.17, 0.056), (0.98, 0.98, 0.006), 0.04, mat((0.70, 0.73, 0.77), 0, 0.45), 0.001)
+    slab((0, 0.13, 0.061), (0.98, 0.34, 0.004), 0.02, mat((0.03, 0.42, 0.40), 0, 0.4), 0)
+    for i in range(3):
+        slab((-0.13, -0.20 - i * 0.13, 0.061), (0.58 - i * 0.12, 0.045, 0.004), 0.02, mat((0.20, 0.23, 0.27), 0, 0.5), 0)
+    box((-0.605, 0.34, 0), (0.05, 0.15, 0.06), mat((0.75, 0.77, 0.80), 0, 0.5), 0.008)
+    for i in range(6):
+        slab((-0.42 + i * 0.145, 0.62, 0.057), (0.088, 0.24, 0.006), 0.012, GOLD(), 0)
+    hold = bpy.data.objects.new("card", None)
+    bpy.context.collection.objects.link(hold)
+    for o in [o for o in bpy.context.collection.objects if o not in made and o is not hold]:
+        o.parent = hold
+    hold.location, hold.rotation_euler, hold.scale = (x, y, z), (0, 0, rot), (scale,) * 3
+
+
+def card():
+    """A memory card of its own."""
+    memory((0, 0, 0.06))
+
+
+def reader():
+    """A card reader on a cable, with a card on its way in."""
+    o = slab((0, 0, 0.21), (1.66, 1.36, 0.40), 0.16, TITAN(), 0.05)
+    cut(o, box((0, -0.5, 0.22), (1.26, 0.9, 0.15), BLACK(), 0))
+    memory((0, -0.82, 0.215), 0, 0.98)
+    slab((0.55, 0.42, 0.412), (0.16, 0.03, 0.006), 0.014, LED(), 0)
+    slab((0, 0.74, 0.2), (0.24, 0.2, 0.19), 0.08, MATTE(), 0.03)
+    cord([(0, 0.82, 0.2), (0, 1.05, 0.18), (0.22, 1.28, 0.11), (0.6, 1.28, 0.06)], 0.05, RUBBER())
 
 
 def other():
@@ -628,6 +859,10 @@ DEVICES = {
     "microphone": (microphone, 2.75, 24, 12),
     "network": (network, 2.85, -36, 34), "serial": (serial, 2.8, -28, 38), "hub": (hub, 3.4, -20, 32),
     "phone": (phone, 2.85, -24, 10), "printer": (printer, 2.9, -28, 30), "other": (other, 2.45, -40, 34),
+    "wifi": (wifi, 2.75, -30, 30), "soundcard": (soundcard, 3.15, 24, 26), "speaker": (speaker, 3.05, 20, 14),
+    "instrument": (instrument, 3.5, -22, 42), "capture": (capture, 3.2, 34, 36), "scanner": (scanner, 3.5, -52, 34),
+    "tablet": (tablet, 3.45, -20, 44), "display": (display, 3.3, 22, 12), "key": (key, 2.75, -28, 44),
+    "lights": (lights, 2.95, 28, 12), "reader": (reader, 2.95, 34, 38), "card": (card, 1.95, 28, 48),
 }
 
 
@@ -657,7 +892,7 @@ def device(name):
 
 
 def save(name):
-    bpy.context.scene.render.filepath = os.path.join(out, name + ".png")
+    bpy.context.scene.render.filepath = os.path.join(out, name + ".webp")
     bpy.ops.render.render(write_still=True)
 
 
@@ -718,6 +953,23 @@ def ring_c():
     pill(8.2, 2.42, 0.9, 3.4, mat((0.6, 0.6, 0.6), 0, 0.38, coat=0.4), 0.46)
 
 
+def frame_sd():
+    """A slot for memory cards: 24.4 x 2.5 inside, with the springs that read the card."""
+    m, turn = STEEL(), (math.pi / 2, 0, 0)
+    o = slab((0, 4, 0), (26.4, 4.7, 8), 0.9, m, 0.12, turn)
+    cut(o, slab((0, 4, 0), (24.4, 2.7, 12), 0.35, m, 0, turn))
+    box((0, 7.6, 0), (24.6, 0.4, 2.9), BLACK(), 0)
+    for i in range(9):
+        box((-9.6 + i * 2.4, 4.6, 0.85), (1.1, 5.0, 0.22), GOLD(), 0.05, (0.14, 0, 0))
+
+
+def card_sd():
+    """The end of a card that stays outside, with the edge of its label."""
+    m = mat((0.6, 0.6, 0.6), 0, 0.42, coat=0.25)
+    slab((0, 1.6, -0.12), (23.6, 5.0, 2.0), 0.5, m, 0.14)
+    box((0, -0.88, -0.12), (17.0, 0.1, 0.22), mat((0.2, 0.2, 0.2), 0, 0.6), 0.02)
+
+
 GREY, TEAL = (0.52, 0.56, 0.60), (0.0, 0.42, 0.36)
 
 
@@ -735,11 +987,13 @@ SOCKETS = {
     "c": lambda: (frame_c(), tongue_c(GREY)),
     "c3": lambda: (frame_c(), tongue_c(TEAL)),
     "c-plug": lambda: (frame_c(), tongue_c(GREY), hidden(), ring_c()),
+    "sd": lambda: frame_sd(),
+    "sd-plug": lambda: (frame_sd(), hidden(), card_sd()),
 }
 
 
 def port(name):
-    w, h = (13.9, 6.5) if name[0] == "a" else (9.7, 3.9)
+    w, h = {"a": (13.9, 6.5), "c": (9.7, 3.9), "s": (27.0, 5.3)}[name[0]]
     reset((420, round(420 * h / w)), 96)
     SOCKETS[name]()
     camera((0, -40, 0), w)

@@ -37,7 +37,7 @@ impl Rig {
         let c = demo::capture(pl);
         app.receive(Msg::Scan(Arc::new(c.clone()), Arc::new(c.decode(1))));
         demo::furnish(&mut app);
-        let key = app.snap.volumes().last().unwrap().0.key.clone();
+        let key = app.snap.volumes().get(1).unwrap().0.key.clone();
         app.select(&key);
         app.saved = app.settings.clone();
         app.surface = app.want;
@@ -365,6 +365,44 @@ fn closing_the_window_ends_the_tour_for_good() {
     assert!(rig.app.saved.toured && rig.app.tour.is_none());
 }
 #[test]
+fn every_kind_has_a_name_and_a_card_can_leave_alone() {
+    use usb_core::Kind::*;
+    let mut rig = Rig::new(true, vec2(1440., 900.));
+    let c = demo::gallery(false);
+    let snap = Arc::new(c.decode(2));
+    let kinds: Vec<_> = snap.ports()[..14]
+        .iter()
+        .map(|p| p.device.as_ref().unwrap().kind())
+        .collect();
+    let all = [
+        Wifi, SoundCard, Speaker, Instrument, Capture, Scanner, Tablet, Display, Key, Lights,
+        Reader, Bluetooth, Microphone, Printer,
+    ];
+    assert_eq!(kinds, all);
+    let names: std::collections::HashSet<_> = all.iter().map(|k| rig.app.lang.kind(*k)).collect();
+    assert_eq!(names.len(), all.len());
+    // The card of the demo sits in a slot, and only the card is let go.
+    let card = rig
+        .app
+        .snap
+        .find("cards#1")
+        .unwrap()
+        .device
+        .clone()
+        .unwrap();
+    assert!(card.slotted() && rig.app.can_eject(&card));
+    let tip = rig
+        .app
+        .verdict(rig.app.snap.find("cards#1").unwrap(), &card);
+    assert_eq!(tip.title, "Karta jest gotowa.");
+    rig.app.receive(Msg::Scan(Arc::new(c), snap));
+    rig.app.select("PCI2#USB(11)");
+    rig.frames(3, vec![]);
+    let port = rig.app.snap.find("PCI2#USB(11)").unwrap();
+    let tip = rig.app.verdict(port, port.device.as_ref().unwrap());
+    assert_eq!(tip.title, "Brak karty.");
+}
+#[test]
 fn escape_closes_one_thing_at_a_time() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
     rig.click("Test speed");
@@ -612,7 +650,7 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 37] = [
+    let views: [(&str, Vec2, Prepare); 40] = [
         ("map", vec2(1440., 900.), |_| {}),
         ("map-slow", vec2(1440., 900.), |r| {
             let slow = r.app.advice[0].subject().to_owned();
@@ -625,6 +663,16 @@ fn render_every_view() {
             r.app.select("thunderbolt/0-0#1");
             r.frames(6, vec![]);
         }),
+        ("map-kinds", vec2(1440., 1100.), |r| {
+            let c = demo::gallery(r.app.settings.polish);
+            let snap = Arc::new(c.decode(2));
+            r.app.receive(Msg::Scan(Arc::new(c), snap));
+            r.app.select("PCI2#USB(11)");
+            r.app.map.fit = true;
+            r.frames(6, vec![]);
+        }),
+        ("map-card", vec2(1440., 900.), |r| r.app.select("cards#1")),
+        ("map-wide", vec2(1920., 1040.), |_| {}),
         ("map-assistant", vec2(1440., 900.), |r| r.app.select.clear()),
         ("welcome", vec2(1200., 800.), |r| {
             r.app.settings.welcomed = false

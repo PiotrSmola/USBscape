@@ -3,7 +3,7 @@ use super::*;
 use std::{
     collections::HashMap,
     io,
-    mem::zeroed,
+    mem::{offset_of, zeroed},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
     sync::mpsc::Sender,
@@ -387,17 +387,48 @@ pub fn volume_info(drive: &str) -> io::Result<Volume> {
         system,
     })
 }
+/// Counts how often the medium in a drive was changed. None without a medium.
+fn medium(drive: &str) -> Option<u32> {
+    let handle = Handle::open(&format!(r"\\.\{drive}"), 0).ok()?;
+    let b = handle.query(IOCTL_STORAGE_CHECK_VERIFY2, 0, 4).ok()?;
+    Some(dword(&b, 0).unwrap_or_default())
+}
+/// Changes when a card comes or goes. No USB event tells about that.
+pub fn media(drives: &[String]) -> Vec<String> {
+    let state = |d: &String| format!("{d} {:?}", medium(d));
+    drives.iter().map(state).collect()
+}
+/// A disk in a slot for cards that is no USB device, and whether it can be one
+/// at all: storage soldered to the board is on the same bus.
+fn slotted(instance: &str, path: &str) -> bool {
+    let bus = || {
+        let handle = Handle::open(path, 0).ok()?;
+        let b = handle.query(IOCTL_STORAGE_QUERY_PROPERTY, 0, 1024).ok()?;
+        dword(&b, offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType))
+    };
+    instance.starts_with(r"PCISTOR\")
+        || instance.starts_with(r"SD\") && bus() != Some(BusTypeMmc as u32)
+}
 struct Inventory {
     nodes: HashMap<String, u32>,
     disks: HashMap<u32, u32>,
+    /// Device node and disk number of cards in a slot of the computer.
+    cards: Vec<(u32, u32)>,
     volumes: Vec<Volume>,
+    /// Drive letters without a medium behind them, by disk number.
+    empty: Vec<(u32, String)>,
     parts: HashMap<u32, Vec<Partition>>,
 }
 impl Inventory {
     fn load() -> Self {
         let nodes = devnodes();
         let mut disks = HashMap::new();
+        let mut cards = Vec::new();
         for (dev, path) in interfaces(&GUID_DEVINTERFACE_DISK).unwrap_or_default() {
+            if slotted(&instance(dev), &path) {
+                cards.extend(number(&path).map(|n| (dev, n)));
+                continue;
+            }
             let mut parent = dev;
             for _ in 0..16 {
                 if instance(parent).starts_with("USB\\") {
@@ -411,8 +442,10 @@ impl Inventory {
                 }
             }
         }
-        let mut volumes = Vec::new();
-        if !disks.is_empty() {
+        let usb = disks.values().copied();
+        let ours: HashSet<u32> = cards.iter().map(|c| c.1).chain(usb).collect();
+        let (mut volumes, mut empty) = (Vec::new(), Vec::new());
+        if !ours.is_empty() {
             let mask = unsafe { GetLogicalDrives() };
             for (i, c) in ('A'..='Z').enumerate() {
                 if mask & (1 << i) == 0
@@ -423,21 +456,68 @@ impl Inventory {
                 {
                     continue;
                 }
-                if let Some(n) = number(&format!(r"\\.\{c}:"))
-                    && disks.values().any(|d| *d == n)
-                    && let Ok(v) = volume_info(&format!("{c}:"))
-                {
-                    volumes.push(v)
+                let drive = format!("{c}:");
+                let Some(n) = number(&format!(r"\\.\{drive}")).filter(|n| ours.contains(n)) else {
+                    continue;
+                };
+                match volume_info(&drive) {
+                    Ok(v) => volumes.push(v),
+                    // Unformatted is not the same as absent.
+                    Err(_) if medium(&drive).is_none() => empty.push((n, drive)),
+                    Err(_) => {}
                 }
             }
         }
-        let parts = disks.values().map(|n| (*n, rest(*n, &volumes))).collect();
+        let parts = ours.iter().map(|n| (*n, rest(*n, &volumes))).collect();
         Self {
             nodes,
             disks,
+            cards,
             volumes,
+            empty,
             parts,
         }
+    }
+    /// Cards in the slots of the computer itself. A slot without one says nothing.
+    fn slots(&self) -> Vec<sd::Slot> {
+        let mut all: Vec<_> = self
+            .cards
+            .iter()
+            .filter(|(_, n)| !self.empty.iter().any(|e| e.0 == *n))
+            .map(|&(dev, n)| {
+                let instance = instance(dev);
+                let (maker, name) = sd::printed(&instance);
+                let size = Handle::open(&format!(r"\\.\PhysicalDrive{n}"), 0)
+                    .and_then(|h| h.query(IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 0, 256))
+                    .ok()
+                    .and_then(|b| {
+                        Some(u64::from(dword(&b, 24)?) | u64::from(dword(&b, 28)?) << 32)
+                    });
+                sd::Slot {
+                    name: if name.is_empty() { friendly(dev) } else { name },
+                    instance,
+                    maker,
+                    size: size.unwrap_or(0),
+                    volumes: self
+                        .volumes
+                        .iter()
+                        .filter(|v| v.disk == n)
+                        .cloned()
+                        .collect(),
+                    parts: self.parts.get(&n).cloned().unwrap_or_default(),
+                    disks: vec![n],
+                    ..Default::default()
+                }
+            })
+            .collect();
+        // Behind the last backslash is the place, which a card does not change.
+        all.sort_by(|a, b| {
+            a.instance
+                .rsplit('\\')
+                .next()
+                .cmp(&b.instance.rsplit('\\').next())
+        });
+        all
     }
     fn identity(&self, driver: &str, hub: bool) -> Identity {
         let Some(&dev) = self.nodes.get(&driver.to_ascii_uppercase()) else {
@@ -475,6 +555,8 @@ impl Inventory {
                     .extend(self.parts.get(&n).into_iter().flatten().cloned());
                 id.volumes
                     .extend(self.volumes.iter().filter(|v| v.disk == n).cloned());
+                let empty = self.empty.iter().filter(|e| e.0 == n);
+                id.empty.extend(empty.map(|e| e.1.clone()));
             }
             // Sound endpoints are numbered by direction: 0 plays, 1 records.
             let path = instance(node).to_ascii_uppercase();
@@ -618,6 +700,7 @@ pub fn capture() -> Capture {
         output.roots.push(root);
     }
     output.native = thunderbolt::build(routers());
+    output.native.extend(sd::build(inv.slots()));
     output
 }
 pub fn details(port: &Port) -> Result<Details, u32> {
@@ -685,6 +768,40 @@ pub fn eject(instance_id: &str) -> Result<(), u32> {
                 rc
             })
         }
+    }
+}
+/// Let go of a card and leave its reader alone.
+pub fn eject_card(drives: &[String]) -> Result<(), u32> {
+    let open = |d: &String| {
+        if d.len() != 2 || !d.ends_with(':') {
+            return Err(ERROR_INVALID_DATA);
+        }
+        Handle::open(&format!(r"\\.\{d}"), GENERIC_READ | GENERIC_WRITE)
+    };
+    let all: Vec<_> = drives.iter().map(open).collect::<Result<_, _>>()?;
+    // Fails for as long as any program has a file open there.
+    let locked = |h: &Handle| {
+        let mut last = Ok(vec![]);
+        for _ in 0..10 {
+            last = h.ioctl(FSCTL_LOCK_VOLUME, vec![0; 8]);
+            if last.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        last
+    };
+    all.iter().try_for_each(|h| locked(h).map(drop))?;
+    for h in &all {
+        h.ioctl(FSCTL_DISMOUNT_VOLUME, vec![0; 8])?;
+        // Everything is written by now. Slots inside a computer may not know
+        // this request, their cards can be taken out all the same.
+        let _ = h.ioctl(IOCTL_STORAGE_EJECT_MEDIA, vec![0; 8]);
+    }
+    if all.is_empty() {
+        Err(ERROR_NOT_FOUND)
+    } else {
+        Ok(())
     }
 }
 /// Programs with open files on a drive, from Restart Manager. It works on file
@@ -818,7 +935,6 @@ mod tests {
     use super::*;
     #[test]
     fn windows_sdk_layout() {
-        use std::mem::offset_of;
         assert_eq!(
             offset_of!(USB_NODE_CONNECTION_INFORMATION_EX, ConnectionStatus),
             31
@@ -830,6 +946,8 @@ mod tests {
             14
         );
         assert_eq!(offset_of!(USB_DESCRIPTOR_REQUEST, Data), 12);
+        assert_eq!(offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType), 28);
+        assert_eq!(offset_of!(DISK_GEOMETRY_EX, DiskSize), 24);
     }
     #[test]
     fn restart_manager_names_this_process() {
