@@ -1,54 +1,208 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="pl">
+<head>
 <meta charset="utf-8">
+<title>USBscape</title>
+<meta name="claude:search" content="The home page of USBscape, a free program that maps the USB ports of a computer and finds devices that run slower than they could. Visitors move a plug between three sockets, watch films of the program, look up USB names, pick a package for Windows, Linux or macOS and read the history of versions. Blue, with rendered sockets and cables. In Polish and English.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>USBscape: mapa USB Twojego komputera</title>
-<meta name="description" content="Pokazuje, co działa wolniej, niż potrafi, i w który port to przełożyć.">
+<meta name="description" content="USBscape pokazuje, co w komputerze działa przez USB wolniej, niż może, i gdzie to przełożyć. / USBscape shows what in your computer runs slower over USB than it could, and where to plug it instead.">
+<meta name="theme-color" content="#1e3fd8">
 <link rel="icon" href="usbscape.ico">
-<style>
-:root{--paper:#edeae3;--dot:#c6c2b8;--ink:#121417;--sub:#3d424a;--line:#0002;--brand:#1e3fd8}
-@media(prefers-color-scheme:dark){:root{--paper:#17191d;--dot:#33373e;--ink:#f4f3f0;--sub:#b6bac2;--line:#fff2;--brand:#7f97ff}}
-*{box-sizing:border-box}
-body{margin:0;color:var(--ink);background:var(--paper) radial-gradient(circle,var(--dot) .9px,transparent 1.3px) 0 0/24px 24px;font:17px/1.55 Inter,"Segoe UI",system-ui,sans-serif}
-main,footer{max-width:1080px;margin:auto;padding:0 24px}
-header{display:flex;justify-content:space-between;align-items:center;max-width:1080px;margin:auto;padding:22px 24px}
-header b{font-size:20px}
-button{font:inherit;color:inherit;background:none;border:0;padding:12px 0;cursor:pointer;text-decoration:underline}
-h1{font-size:clamp(38px,7vw,76px);line-height:1.02;letter-spacing:-.035em;margin:56px 0 20px;max-width:13ch}
-h2{font-size:28px;letter-spacing:-.02em;margin:0 0 8px}
-p{color:var(--sub);max-width:62ch;margin:0 0 16px}
-img{width:100%;height:auto;display:block;border-radius:18px;margin:44px 0 72px;border:1px solid var(--line)}
-a{color:var(--brand)}
-.go{display:inline-block;background:var(--ink);color:var(--paper);padding:14px 26px;border-radius:15px;font-weight:650;text-decoration:none;margin:12px 0}
-section{border-top:1px solid var(--line);padding:26px 0;display:grid;grid-template-columns:1fr 2fr;gap:24px}
-footer{padding-block:40px;font-size:15px}
-@media(max-width:700px){section{grid-template-columns:1fr;gap:4px}h1{margin-top:28px}}
-[lang=en] [data-l=pl],[lang=pl] [data-l=en]{display:none}
-</style>
-<header><b>USBscape</b><button id="l"><span data-l="pl">English</span><span data-l="en">Polski</span></button></header>
-<main>
-<h1><span data-l="pl">Który port spowalnia Twój dysk?</span><span data-l="en">Which port is slowing your drive?</span></h1>
-<p data-l="pl">USBscape rysuje mapę USB Twojego komputera, pokazuje, co działa wolniej, niż potrafi, i mówi, gdzie to przełożyć.</p>
-<p data-l="en">USBscape draws a map of your computer's USB, shows what runs slower than it can and tells you where to move it.</p>
-<a class="go" href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/latest"><span data-l="pl">Pobierz</span><span data-l="en">Download</span></a>
-<p><small>Windows 10/11, macOS 11+, Linux (x64)</small></p>
-<img src="map.png" width="1440" height="900" alt="USBscape">
-<section><h2><span data-l="pl">Prawdziwa prędkość</span><span data-l="en">Real speed</span></h2><div>
-<p data-l="pl">Test mierzy odczyt i zapis, a potem mówi zwykłym zdaniem, co ogranicza nośnik: port, kabel czy on sam. Wykrywa też podrobione pojemności.</p>
-<p data-l="en">The test measures reading and writing, then says in one plain sentence what limits the drive: the port, the cable or the drive itself. It also finds counterfeit capacities.</p></div></section>
-<section><h2><span data-l="pl">Porównanie kabli</span><span data-l="en">Cable comparison</span></h2><div>
-<p data-l="pl">Kabel tylko do USB 2 wygląda jak szybki. Zmierz jeden, zamień i zmierz drugi.</p>
-<p data-l="en">A USB 2 cable looks just like a fast one. Measure one, swap it and measure the other.</p></div></section>
-<section><h2><span data-l="pl">Dziennik połączeń</span><span data-l="en">Connection log</span></h2><div>
-<p data-l="pl">Widać, że dysk rozłączył się sześć razy w ciągu godziny, i kiedy dokładnie.</p>
-<p data-l="en">See that a drive dropped out six times within an hour, and exactly when.</p></div></section>
-<section><h2><span data-l="pl">Prywatność</span><span data-l="en">Privacy</span></h2><div>
-<p data-l="pl">Aplikacja nie łączy się z siecią. Historia i ustawienia zostają na Twoim komputerze.</p>
-<p data-l="en">The app makes no network connections. History and settings stay on your computer.</p></div></section>
-</main>
-<footer><a href="https://github.com/PiotrSmola/ProjektBezNazwy2">GitHub</a> · GPL-3.0</footer>
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
 <script>
-const h=document.documentElement;if(!navigator.language.startsWith("pl"))h.lang="en";
-document.getElementById("l").onclick=()=>h.lang=h.lang=="pl"?"en":"pl";
+// The language of the browser, unless the visitor chose the other one.
+{ let l; try { l = localStorage.lang } catch {} document.documentElement.lang = /^(pl|en)$/.test(l) ? l : /^pl/.test(navigator.language) ? 'pl' : 'en' }
 </script>
+</head>
+<body>
+<a class="skip" href="#main"><span lang="pl">Przejdź do treści</span><span lang="en">Skip to content</span></a>
+<header>
+  <a class="logo" href="#top"><svg viewBox="0 0 26 24" aria-hidden="true"><path d="M5 12h14M9.5 12 13.6 5H19M9.5 12l4.1 7H19" /><circle cx="4" cy="12" r="3.1"/><circle cx="21" cy="5" r="3"/><circle cx="21" cy="12" r="3"/><circle cx="21" cy="19" r="3"/></svg>USBscape</a>
+  <nav aria-label="Strona" data-pl-aria-label="Strona" data-en-aria-label="Page">
+    <a href="#app"><span lang="pl">W działaniu</span><span lang="en">See it work</span></a>
+    <a href="#says"><span lang="pl">Co mówi</span><span lang="en">What it says</span></a>
+    <a href="#names"><span lang="pl">Nazwy USB</span><span lang="en">USB names</span></a>
+    <a href="#versions"><span lang="pl">Wersje</span><span lang="en">Versions</span></a>
+  </nav>
+  <button id="lang" type="button"><span lang="pl">English</span><span lang="en">Polski</span></button>
+  <a class="get" href="#download"><span lang="pl">Pobierz</span><span lang="en">Download</span></a>
+  <svg class="cord" aria-hidden="true"><path class="back"/><path class="wire"/><rect class="tip" width="16" height="9" rx="2"/></svg>
+</header>
+
+<main id="main">
+<section id="top" class="hero">
+  <div class="words">
+    <h1><span lang="pl">Te trzy gniazda wyglądają tak samo.</span><span lang="en">These three sockets look the same.</span></h1>
+    <p><span lang="pl">W jednym z nich ten sam dysk kopiuje prawie 25 razy wolniej, a komputer o tym nie powie. USBscape powie. Pokazuje, co działa wolniej, niż może, i gdzie to przełożyć.</span><span lang="en">In one of them the same drive copies almost 25 times slower, and your computer will not tell you. USBscape will. It shows what runs slower than it could and where to plug it instead.</span></p>
+    <p class="act"><a class="button" id="direct" href="#download"><span lang="pl">Pobierz dla</span><span lang="en">Download for</span> <span id="os">Windows</span></a> <a href="#download"><span lang="pl">Inne systemy</span><span lang="en">Other systems</span></a></p>
+    <p class="fine"><span lang="pl">Za darmo, z otwartym kodem. Wersja 0.6.1.</span><span lang="en">Free and open source. Version 0.6.1.</span></p>
+  </div>
+  <form class="bench" aria-label="Przełóż dysk" data-pl-aria-label="Przełóż dysk" data-en-aria-label="Move the drive">
+    <img class="plate" src="media/plate.webp" width="2000" height="860" alt="">
+    <img class="ssd" src="media/ssd.webp" width="1100" height="860" alt="">
+    <label data-n="0"><input type="radio" name="socket" value="0" checked> <b><span lang="pl">Gniazdo 1</span><span lang="en">Socket 1</span></b> <i>480 Mb/s</i></label>
+    <label data-n="1"><input type="radio" name="socket" value="1"> <b><span lang="pl">Gniazdo 2</span><span lang="en">Socket 2</span></b> <i>5 Gb/s</i></label>
+    <label data-n="2"><input type="radio" name="socket" value="2"> <b><span lang="pl">Gniazdo 3</span><span lang="en">Socket 3</span></b> <i>10 Gb/s</i></label>
+    <svg class="cable" aria-hidden="true"><path class="shade"/><path class="tube"/><path class="core"/><path class="flow"/></svg>
+    <div class="plug" aria-hidden="true"><img class="metal" src="media/plug-tip.webp" width="1080" height="912" alt=""><img class="grip" src="media/plug.webp" width="1080" height="912" alt=""></div>
+    <p class="hint"><span lang="pl">Przeciągnij wtyczkę</span><span lang="en">Drag the plug</span></p>
+  </form>
+  <div class="result" aria-live="polite">
+    <p class="rate"><strong id="rate">41</strong> MB/s</p>
+    <div class="copy">
+      <p><b><span lang="pl">50 GB skopiujesz w</span><span lang="en">50 GB copy in</span> <span id="time">20 min 13 s</span></b></p>
+      <div class="bar"><span id="bar"></span></div>
+      <p class="fine"><span id="done">0,0</span> GB <span lang="pl">w prawdziwym tempie</span><span lang="en">at the real pace</span></p>
+    </div>
+  </div>
+</section>
+
+<section id="app" class="show">
+  <h2><span lang="pl">Tak wygląda w działaniu</span><span lang="en">See it work</span></h2>
+  <div class="tabs" role="tablist" aria-label="Części programu" data-pl-aria-label="Części programu" data-en-aria-label="Parts of the program"></div>
+  <figure id="film" role="tabpanel" tabindex="0">
+    <video muted loop playsinline preload="none" width="1600" height="1000"></video>
+    <button type="button" id="play" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="stop" d="M6 4v12M14 4v12"/><path class="go" d="M6 3.5v13l11-6.5z"/></svg><span class="hide"><span lang="pl">Zatrzymaj lub wznów film</span><span lang="en">Pause or play the film</span></span></button>
+    <figcaption></figcaption>
+  </figure>
+  <p class="fine"><span lang="pl">Filmy nagrane w samym programie, na jego przykładowych danych.</span><span lang="en">Recorded in the program itself, with its sample data.</span></p>
+</section>
+
+<section id="says" class="says">
+  <h2><span lang="pl">Mówi, co jest nie tak i co z tym zrobić</span><span lang="en">It says what is wrong and what to do</span></h2>
+  <p class="lead"><span lang="pl">To zdania z programu, nie z reklamy.</span><span lang="en">These sentences come from the program, not from an advert.</span></p>
+  <ul>
+    <li><img src="media/storage.webp" width="324" height="324" loading="lazy" alt=""><blockquote><span lang="pl">Pendrive 64 GB działa wolniej, niż potrafi. Przełóż go do portu 5.</span><span lang="en">USB stick 64 GB is slower than it can be. Move it to port 5.</span></blockquote><p><span lang="pl">Mapa pokazuje łącze każdego urządzenia i to, ile potrafi ono samo. Gdy w komputerze jest wolne szybsze gniazdo, prowadzi do niego blady kabel.</span><span lang="en">The map shows the link of every device and what the device itself can do. When a faster socket is free, a pale cable leads to it.</span></p></li>
+    <li><img src="media/phone.webp" width="324" height="324" loading="lazy" alt=""><blockquote><span lang="pl">To wina kabla. „Od telefonu” daje tylko 480 Mb/s.</span><span lang="en">It is the cable. “From the phone” only reaches 480 Mb/s.</span></blockquote><p><span lang="pl">Wiele kabli USB-C służy głównie do ładowania i wygląda tak samo jak szybkie. Zmierz dysk, zmień kabel i zmierz jeszcze raz.</span><span lang="en">Many USB-C cables are made mostly for charging and look just like fast ones. Measure a drive, swap the cable and measure again.</span></p></li>
+    <li><img src="media/disk.webp" width="324" height="324" loading="lazy" alt=""><blockquote><span lang="pl">Po około 38 GB ciągłego zapisu prędkość spada do 420 MB/s.</span><span lang="en">After about 38 GB of continuous writing the speed falls to 420 MB/s.</span></blockquote><p><span lang="pl">Krótki test tego nie pokaże. Test wytrzymałości zapisuje tak długo, aż dysk zapełni swoją szybką pamięć.</span><span lang="en">A short benchmark does not show this. The endurance test keeps writing until the drive fills its fast cache.</span></p></li>
+    <li><img src="media/card.webp" width="324" height="324" loading="lazy" alt=""><blockquote><span lang="pl">Odczytane dane różnią się od zapisanych. Skopiuj pliki z tego nośnika.</span><span lang="en">Data read back differs from what was written. Copy your files off this drive.</span></blockquote><p><span lang="pl">Tanie karty i pendrive’y potrafią udawać większe, niż są, i gubić pliki. Program zapisuje całe wolne miejsce i odczytuje je z powrotem.</span><span lang="en">Cheap cards and sticks may pretend to be larger than they are and lose files. The program fills the free space and reads all of it back.</span></p></li>
+    <li><img src="media/mouse.webp" width="324" height="324" loading="lazy" alt=""><blockquote><span lang="pl">Lewy przycisk klika sam.</span><span lang="en">Left button clicks by itself.</span></blockquote><p><span lang="pl">Drugie kliknięcie w mniej niż 40 ms od puszczenia to nie palec, tylko zużyty przełącznik. Test myszy to wyłapie.</span><span lang="en">A second click within 40 ms of the release is not a finger but a worn switch. The mouse test catches it.</span></p></li>
+  </ul>
+</section>
+
+<section id="names" class="names">
+  <h2><span lang="pl">Jedna prędkość, kilka nazw</span><span lang="en">One speed, several names</span></h2>
+  <p class="lead"><span lang="pl">USB 3.0, 3.1 Gen 1 i 3.2 Gen 1 to dokładnie to samo. Znajdź napis z pudełka i zobacz, co naprawdę znaczy.</span><span lang="en">USB 3.0, 3.1 Gen 1 and 3.2 Gen 1 are exactly the same thing. Find the words from the box and see what they mean.</span></p>
+  <div class="wide"><table>
+    <thead><tr><th scope="col"><span lang="pl">Prędkość łącza</span><span lang="en">Link speed</span></th><th scope="col"><span lang="pl">Tak bywa nazywana</span><span lang="en">Names in use</span></th><th scope="col"><span lang="pl">Dysk kopiuje</span><span lang="en">A drive copies</span></th><th scope="col"><span lang="pl">50 GB trwa</span><span lang="en">50 GB take</span></th></tr></thead>
+    <tbody>
+    <tr style="--w:4px;--c:#1f5eff"><th scope="row">480 Mb/s</th><td>USB 2.0, Hi-Speed</td><td>40 MB/s</td><td>21 min</td></tr>
+    <tr style="--w:8px;--c:#0b8f83"><th scope="row">5 Gb/s</th><td>USB 3.0, USB 3.1 Gen 1, USB 3.2 Gen 1, SuperSpeed</td><td>430 MB/s</td><td>2 min</td></tr>
+    <tr style="--w:12px;--c:#17994a"><th scope="row">10 Gb/s</th><td>USB 3.1 Gen 2, USB 3.2 Gen 2, SuperSpeed+</td><td>1000 MB/s</td><td>50 s</td></tr>
+    <tr style="--w:16px;--c:#7a3ff0"><th scope="row">20 Gb/s</th><td>USB 3.2 Gen 2×2</td><td>2000 MB/s</td><td>25 s</td></tr>
+    <tr style="--w:20px;--c:#c2307f"><th scope="row">40 Gb/s</th><td>USB4, Thunderbolt 3, Thunderbolt 4</td><td>3000 MB/s</td><td>17 s</td></tr>
+    <tr style="--w:24px;--c:#12151c"><th scope="row">80 Gb/s</th><td>USB4 2.0, Thunderbolt 5</td><td>6000 MB/s</td><td>8 s</td></tr>
+    </tbody>
+  </table></div>
+  <p class="fine"><span lang="pl">Kopiowanie: około, z dyskiem, który nadąża. O wyniku decyduje najwolniejsza z trzech części: gniazdo, kabel albo urządzenie.</span><span lang="en">Copying: about, with a drive that keeps up. The slowest of the three parts decides: the socket, the cable or the device.</span></p>
+</section>
+
+<section id="download" class="download">
+  <h2><span lang="pl">Wybierz swój system</span><span lang="en">Pick your system</span></h2>
+  <div class="systems" role="radiogroup" aria-label="System" data-pl-aria-label="System" data-en-aria-label="System">
+    <label><input type="radio" name="system" value="windows" checked>Windows</label>
+    <label><input type="radio" name="system" value="linux">Linux</label>
+    <label><input type="radio" name="system" value="macos">macOS</label>
+  </div>
+  <p class="found" hidden><span lang="pl">Wygląda na to, że masz ten system.</span><span lang="en">This looks like the system you have.</span></p>
+
+  <div class="system" id="windows">
+    <div class="files">
+      <a class="button" href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/download/v0.6.1/USBscape-Setup-0.6.1-x64.exe"><span lang="pl">Pobierz instalator</span><span lang="en">Download the installer</span></a>
+      <p><span lang="pl">6,4 MB, wersja 0.6.1, Windows 10 i 11 (x64)</span><span lang="en">6.4 MB, version 0.6.1, Windows 10 and 11 (x64)</span></p>
+      <p><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/download/v0.6.1/USBscape-0.6.1-portable-x64.zip"><span lang="pl">Wersja bez instalacji (ZIP)</span><span lang="en">Portable version (ZIP)</span></a></p>
+    </div>
+    <div class="how">
+      <p><span lang="pl">Jeden plik instaluje program albo aktualizuje starszą wersję. Ustawienia, nazwy portów i historia zostają. Nie potrzebuje praw administratora.</span><span lang="en">One file installs the program or updates an older version. Settings, port names and history stay. It needs no administrator rights.</span></p>
+      <p><span lang="pl">Windows ostrzeże, że nie zna wydawcy, bo plik nie ma płatnego podpisu. Wybierz <b>Więcej informacji</b>, potem <b>Uruchom mimo to</b>.</span><span lang="en">Windows will warn about an unknown publisher, because the file has no paid signature. Choose <b>More info</b>, then <b>Run anyway</b>.</span></p>
+    </div>
+    <dl>
+      <dt><span lang="pl">Tylko tutaj</span><span lang="en">Only here</span></dt><dd><span lang="pl">Raporty myszy aż do 8000 na sekundę i test jednej wybranej klawiatury. Otwieranie urządzenia w Menedżerze urządzeń.</span><span lang="en">Mouse reports up to 8000 a second and tests of one chosen keyboard. A device opens in the Device Manager.</span></dd>
+      <dt><span lang="pl">Gdy czeka przy zegarze</span><span lang="en">While it waits by the clock</span></dt><dd><span lang="pl">0% procesora, około 125 MB pamięci. Tyle kosztuje panel, który otwiera się od razu.</span><span lang="en">0% of the processor, about 125 MB of memory. That is the price of a panel that opens at once.</span></dd>
+    </dl>
+  </div>
+
+  <div class="system" id="linux" hidden>
+    <div class="files">
+      <a class="button" href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/download/v0.6.1/USBscape-0.6.1-linux-amd64.deb"><span lang="pl">Pobierz .deb</span><span lang="en">Download .deb</span></a>
+      <p><span lang="pl">6,8 MB, wersja 0.6.1, Debian i Ubuntu 22.04 lub nowsze (x64)</span><span lang="en">6.8 MB, version 0.6.1, Debian and Ubuntu 22.04 or newer (x64)</span></p>
+      <p><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/download/v0.6.1/USBscape-0.6.1-linux-x86_64.rpm"><span lang="pl">.rpm dla Fedory i openSUSE</span><span lang="en">.rpm for Fedora and openSUSE</span></a>, <span lang="pl">9,5 MB</span><span lang="en">9.5 MB</span></p>
+      <p><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/download/v0.6.1/USBscape-0.6.1-linux-x64.tar.gz"><span lang="pl">Archiwum ze skryptem instalacji</span><span lang="en">Archive with an install script</span></a>, <span lang="pl">9,5 MB</span><span lang="en">9.5 MB</span></p>
+    </div>
+    <div class="how">
+      <p><span lang="pl">W folderze z pobranym plikiem:</span><span lang="en">In the folder with the package:</span></p>
+      <div class="code"><code>sudo apt install ./USBscape-*.deb</code><button type="button"><span lang="pl">Kopiuj</span><span lang="en">Copy</span></button></div>
+      <div class="code"><code>sudo dnf install ./USBscape-*.rpm</code><button type="button"><span lang="pl">Kopiuj</span><span lang="en">Copy</span></button></div>
+      <p><span lang="pl">Nowszą wersję instaluje się tak samo.</span><span lang="en">A newer version installs the same way.</span></p>
+    </div>
+    <dl>
+      <dt><span lang="pl">Panel przy ikonie</span><span lang="en">Panel at the icon</span></dt><dd><span lang="pl">Działa w X11. W Waylandzie programy nie mogą ustawiać okien, więc ikona ma menu z listą urządzeń. W GNOME potrzebne jest rozszerzenie AppIndicator, w Ubuntu już jest.</span><span lang="en">Works on X11. Wayland does not let programs place windows, so there the icon has a menu with every device. GNOME needs the AppIndicator extension, Ubuntu has it.</span></dd>
+      <dt><span lang="pl">Gdy czeka w zasobniku</span><span lang="en">While it waits in the tray</span></dt><dd><span lang="pl">0% procesora, 17 MB pamięci.</span><span lang="en">0% of the processor, 17 MB of memory.</span></dd>
+    </dl>
+  </div>
+
+  <div class="system" id="macos" hidden>
+    <div class="files">
+      <a class="button" href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/download/v0.6.1/USBscape-0.6.1-macOS.pkg"><span lang="pl">Pobierz instalator</span><span lang="en">Download the installer</span></a>
+      <p><span lang="pl">Wersja 0.6.1, macOS 11 lub nowszy, Apple Silicon i Intel</span><span lang="en">Version 0.6.1, macOS 11 or newer, Apple Silicon and Intel</span></p>
+      <p><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/releases/download/v0.6.1/USBscape-0.6.1-macOS.zip"><span lang="pl">Sama aplikacja (ZIP)</span><span lang="en">Just the app (ZIP)</span></a></p>
+    </div>
+    <div class="how">
+      <p><span lang="pl">To wersja próbna. Kompilator nie ma do niej uwag, ale nikt jeszcze nie sprawdził jej na prawdziwym Macu. Jeśli spróbujesz, <a href="https://github.com/PiotrSmola/ProjektBezNazwy2/issues">napisz, jak działa</a>.</span><span lang="en">This one is a trial. The compiler is happy with it, but nobody has tried it on a real Mac yet. If you do, <a href="https://github.com/PiotrSmola/ProjektBezNazwy2/issues">tell us how it went</a>.</span></p>
+      <p><span lang="pl">macOS zatrzyma ją przy pierwszym uruchomieniu, bo nie ma płatnego podpisu. W <b>Ustawieniach systemowych → Prywatność i ochrona</b> wybierz <b>Otwórz mimo to</b>.</span><span lang="en">macOS stops it on the first start, because it has no paid signature. In <b>System Settings → Privacy &amp; Security</b> choose <b>Open Anyway</b>.</span></p>
+    </div>
+    <dl>
+      <dt><span lang="pl">Czego tu brakuje</span><span lang="en">What is missing</span></dt><dd><span lang="pl">System nie zdradza wolnych portów ani pełnego stanu dysków USB, więc mapa pokazuje tylko podłączone urządzenia, a zamiast SMART jest co najwyżej „dobry” lub „zły”.</span><span lang="en">The system does not reveal free ports or the full condition of USB disks. The map shows only what is plugged in, and SMART is a yes or no at most.</span></dd>
+    </dl>
+  </div>
+  <ul class="facts">
+    <li><span lang="pl">Nigdy nie łączy się z internetem</span><span lang="en">Never connects to the internet</span></li>
+    <li><span lang="pl">Bez konta, reklam i sterowników</span><span lang="en">No account, adverts or drivers</span></li>
+    <li><span lang="pl">Po polsku i angielsku</span><span lang="en">In English and Polish</span></li>
+  </ul>
+</section>
+
+<section id="versions" class="versions">
+  <div class="side">
+    <h2><span lang="pl">Każda wersja,<br>każda poprawka</span><span lang="en">Every version,<br>every fix</span></h2>
+    <p><span lang="pl">Pierwsza liczba to na razie 0, bo program jest młody. Druga rośnie z nowymi funkcjami, trzecia z poprawkami.</span><span lang="en">The first number is still 0, because the program is young. The second grows with new features, the third with fixes.</span></p>
+    <p><button type="button" id="all" aria-pressed="false"><span lang="pl">Rozwiń wszystkie</span><span lang="en">Open all</span></button></p>
+  </div>
+  <div class="list">
+<details class="small" id="v0-6-1" open><summary><b>0.6.1</b> <time datetime="2026-12-25"><span lang="pl">25 grudnia 2026</span><span lang="en">25 December 2026</span></time></summary><div><div lang="pl"><h3>Naprawione</h3><ul><li>Program zamykał się po naciśnięciu Testuj ponownie przy nośniku, który miał już wykres. Pytanie przed testem i lupa na wykresie chciały w tej samej chwili tego samego obrazu pod swoim szkłem. To samo mogło się stać, gdy samouczek ruszał przy otwartej lupie na mapie.</li><li>Błąd w rysowaniu jednego obrazu nie zamyka już programu.</li></ul></div><div lang="en"><h3>Fixed</h3><ul><li>The program ended when you pressed Test again on a drive that already had a chart. The question before the test and the lens on the chart wanted the same picture under their glass at the same moment. The same could happen when the tour started while the magnifier was open on the map.</li><li>A mistake in drawing one picture no longer ends the program.</li></ul></div></div></details>
+<details class="big" id="v0-6-0" open><summary><b>0.6.0</b> <time datetime="2026-12-25"><span lang="pl">25 grudnia 2026</span><span lang="en">25 December 2026</span></time></summary><div><div lang="pl"><h3>Nowe</h3><ul><li>Linux: ikona w zasobniku, ze znaczkiem, gdy coś działa za wolno. Kliknięcie otwiera mały panel z prawdziwego szkła, które załamuje pulpit pod spodem. Menu wymienia każde urządzenie. W Waylandzie programy nie mogą ustawiać swoich okien, więc zamiast panelu jest menu i pełna mapa.</li><li>Linux: powiadomienia w wyglądzie pulpitu, z przyciskiem, który prowadzi do urządzenia albo do jego testu.</li><li>macOS: ikona na pasku menu z małym panelem pod nią oraz powiadomienia. W Docku program jest tylko wtedy, gdy ma otwarte okno.</li><li>Linux i macOS: start razem z systemem, bez okna.</li><li>Linux i macOS: ponowne uruchomienie pokazuje działający już program. Po aktualizacji stara kopia ustępuje miejsca nowej.</li><li>Linux: jasny lub ciemny wygląd zgodny z pulpitem, tak samo jak ograniczenie animacji.</li></ul><h3>Zmienione</h3><ul><li>Linux: okno korzysta z tej karty graficznej, która rysuje pulpit, a nie z najszybszej w komputerze.</li><li>Linux i macOS: pół minuty po zamknięciu ostatniego okna pamięć wraca do systemu.</li></ul><figure><img src="media/panel-pl.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>Panel przy ikonie na pulpicie Xfce</figcaption></figure></div><div lang="en"><h3>New</h3><ul><li>Linux: an icon in the system tray with a badge when something is too slow. A click opens the small panel, made of real glass that bends the desktop behind it. The menu lists every device. On Wayland, where programs may not place their windows, the menu and the full map take the place of the panel.</li><li>Linux: notifications in the look of the desktop, with a button that leads to the device or its test.</li><li>macOS: an icon in the menu bar with the small panel under it, and notifications. The program is in the Dock only while its window is open.</li><li>Linux and macOS: start with the system, without a window.</li><li>Linux and macOS: starting the program again brings the running copy to the front. After an update the old copy makes room for the new one.</li><li>Linux: light or dark follows the desktop, and so does the wish for fewer animations.</li></ul><h3>Changed</h3><ul><li>Linux: the window uses the graphics card that draws the desktop, not the fastest one in the computer.</li><li>Linux and macOS: memory goes back to the system half a minute after the last window closes.</li></ul><figure><img src="media/panel-en.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>The panel at the icon on an Xfce desktop</figcaption></figure></div></div></details>
+<details class="big" id="v0-5-0"><summary><b>0.5.0</b> <time datetime="2026-12-25"><span lang="pl">25 grudnia 2026</span><span lang="en">25 December 2026</span></time></summary><div><div lang="pl"><h3>Nowe</h3><ul><li>Stan dysku (SMART): ocena w jednym zdaniu, pozostałe życie, temperatura, godziny pracy, ilość zapisanych danych i każdy atrybut z jego progami. Działa dla dysków SATA w obudowach i dysków NVMe za układami ASMedia, JMicron i Realtek. System pyta o zgodę administratora, a na dysku nic się nie zmienia. Znajdziesz to w Testy → Stan dysku albo przy dysku na mapie. W terminalu: <code>usbscape-cli health</code>.</li><li>Karty pamięci. Karta w gnieździe komputera jest na mapie, a włożenie karty do czytnika zostaje zauważone. Widać jej rodzaj, klasę szybkości i datę produkcji, jeśli system je zna. Kartę można wysunąć bez odłączania czytnika.</li><li>Więcej rodzajów urządzeń, każdy z nazwą i własnym modelem 3D: karty dźwiękowe, głośniki, instrumenty, Wi-Fi, grabbery wideo, skanery, tablety graficzne, monitory, klucze bezpieczeństwa, oświetlenie i wentylatory, czytniki i karty.</li><li>W szerokim oknie kontrolery stoją obok siebie, więc mapa jest większa.</li></ul><h3>Zmienione</h3><ul><li>Obrazy urządzeń zajmują sześć razy mniej miejsca.</li><li>Głośniki i karty dźwiękowe też mają przycisk testu, a sam test nazywa się Dźwięk.</li></ul><h3>Naprawione</h3><ul><li>W Linuksie i macOS dysk bez otwartej partycji jest rozpoznawany jako dysk.</li></ul><figure><img src="media/health-pl.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>Stan dysku w obudowie USB</figcaption></figure></div><div lang="en"><h3>New</h3><ul><li>The condition of a disk (SMART): a verdict in one sentence, life left, temperature, hours of work, data written, and every attribute with its limits. For SATA disks in cases and for NVMe disks behind chips from ASMedia, JMicron and Realtek. The system asks for an administrator's consent, and nothing on the disk changes. Open it in Tests → Health, or from a disk on the map. In a terminal: <code>usbscape-cli health</code>.</li><li>Memory cards. A card in the slot of the computer appears on the map, a card put into a reader is noticed, its kind, speed class and date of making are shown where the system knows them, and it can be ejected without its reader.</li><li>More kinds of devices, each with a name and a 3D model of its own: sound cards, speakers, music instruments, Wi-Fi, capture cards, scanners, graphics tablets, displays, security keys, lights and fans, card readers and cards.</li><li>In a wide window controllers stand side by side, so the map is larger.</li></ul><h3>Changed</h3><ul><li>The pictures of devices take a sixth of the space they did.</li><li>Speakers and sound cards have a test button too, and the test is called Sound.</li></ul><h3>Fixed</h3><ul><li>On Linux and macOS a disk without an opened volume is known as a disk.</li></ul><figure><img src="media/health-en.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>Condition of a disk in a USB case</figcaption></figure></div></div></details>
+<details class="big" id="v0-4-0"><summary><b>0.4.0</b> <time datetime="2026-12-24"><span lang="pl">24 grudnia 2026</span><span lang="en">24 December 2026</span></time></summary><div><div lang="pl"><h3>Nowe</h3><ul><li>Testy peryferiów. Mysz: do 8000 raportów na sekundę, kliknięcia, dwukliki i przyciski, które klikają same. Klawiatura: każdy klawisz, ile działa naraz i ghosting. Obie: czas reakcji. Mikrofon: nagranie próbne z poziomem głosu i szumu. Słuchawki i głośniki: dźwięki od 20 Hz do 20 kHz, lewy i prawy kanał.</li><li>Dwa porty, które są jednym gniazdem, można połączyć ręcznie i znowu rozdzielić.</li><li>System plików każdego nośnika: NTFS, exFAT, FAT, ReFS, ext4, btrfs, XFS, F2FS, APFS, HFS+, LUKS, BitLocker i inne, także na partycjach, których system nie otwiera.</li><li>Zapełnienie nośnika: pasek i wolne miejsce na mapie, w panelu i na liście testów, a w szczegółach dokładna liczba bajtów. Zmienia się na bieżąco podczas kopiowania.</li><li>Otwieranie urządzenia lub portu w Menedżerze urządzeń Windows. W Linuksie ten sam przycisk otwiera jego folder systemowy.</li><li>Licencje programu i wszystkich jego części oraz krótka instrukcja po polsku i angielsku w każdej paczce.</li><li>Paczki dla Linuksa: <code>.deb</code>, <code>.rpm</code> i archiwum ze skryptem instalacji. Instalator dla macOS.</li></ul><h3>Naprawione</h3><ul><li>Okno rysuje się od nowa tylko wtedy, gdy ruch myszy coś w nim zmienia. Wcześniej każdy raport myszy prosił o nowy obraz, do 8000 razy na sekundę, nawet gdy kursor był nad innym programem. Kartę graficzną ratowało tylko ograniczenie z wersji 0.3.2.</li><li>Film pod szkłem kosztuje jeden obraz na każdą zmianę pulpitu zamiast dwóch.</li><li>Mikrofony są osobnym rodzajem urządzeń i nie udają słuchawek.</li></ul><figure><img src="media/gear-pl.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>Test klawiatury</figcaption></figure></div><div lang="en"><h3>New</h3><ul><li>Tests for peripherals. Mouse: reports per second up to 8000, clicks, double clicks and buttons that click by themselves. Keyboard: every key, how many work at once and ghosting. Both: reaction time. Microphone: a trial recording with the level of your voice and of the noise. Headphones and speakers: tones from 20 Hz to 20 kHz, left and right.</li><li>Two ports that are one socket can be joined by hand, and split again.</li><li>File system of every drive: NTFS, exFAT, FAT, ReFS, ext4, btrfs, XFS, F2FS, APFS, HFS+, LUKS, BitLocker and more, also on partitions that the system does not open.</li><li>How full a drive is: a level bar and the free space on the map, in the tray panel and in the list of tests, with the exact number of bytes in the details. It follows while files are being copied.</li><li>Open a device or a port in the Windows Device Manager. On Linux the same button opens its system folder.</li><li>Licences of the program and of everything it is built from, and a short readme for users, in English and Polish, in every package.</li><li>Packages for Linux: <code>.deb</code>, <code>.rpm</code> and an archive with an install script. An installer for macOS.</li></ul><h3>Fixed</h3><ul><li>The window is drawn again only when a move of the mouse changes something in it. Before, every report of the mouse asked for a new picture, up to 8000 times a second and even while the pointer was over another program. Only the frame limit of 0.3.2 kept the graphics card from more.</li><li>A video under the glass costs one picture for each change of the desktop instead of two.</li><li>Microphones are a kind of their own and are not shown as headphones.</li></ul><figure><img src="media/gear-en.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>Keyboard test</figcaption></figure></div></div></details>
+<details class="small" id="v0-3-3"><summary><b>0.3.3</b> <time datetime="2026-12-24"><span lang="pl">24 grudnia 2026</span><span lang="en">24 December 2026</span></time></summary><div><div lang="pl"><h3>Naprawione</h3><ul><li>Przy szkle ustawionym na automatyczne wersja 0.3.2 mogła zmienić je w matowe na ekranach szybszych niż 90 Hz. Program brał własne czekanie na ekran za powolne rysowanie.</li></ul></div><div lang="en"><h3>Fixed</h3><ul><li>With the glass set to automatic, 0.3.2 could turn it frosted on screens faster than 90 Hz. The program counted its own waiting for the screen as slow drawing.</li></ul></div></div></details>
+<details class="small" id="v0-3-2"><summary><b>0.3.2</b> <time datetime="2026-12-24"><span lang="pl">24 grudnia 2026</span><span lang="en">24 December 2026</span></time></summary><div><div lang="pl"><h3>Naprawione</h3><ul><li>Dużo mniej pracy dla karty graficznej. Szkło rysuje się od nowa tylko tam, gdzie coś się pod nim zmieniło, a nie przy każdym ruchu myszy. Przesuwanie okna przesuwa rozmyty pulpit, zamiast rozmywać go od nowa.</li><li>Program rysuje na tej karcie graficznej, do której podłączony jest główny ekran. Wcześniej wybierał najsłabszą, czyli w komputerze stacjonarnym tę małą w procesorze.</li><li>Na ekranach szybszych niż 90 Hz ruch nie kosztuje już dwa do czterech razy więcej. Pulpit pod szkłem jest rzadziej kopiowany.</li><li>Cień panelu nie kończy się już prostą linią.</li></ul></div><div lang="en"><h3>Fixed</h3><ul><li>Much less work for the graphics card. Glass is drawn again only where something under it changed, not on every mouse move. Moving the window shifts the blurred desktop instead of blurring it again.</li><li>The program draws on the graphics card that the main screen is plugged into. It used to pick the weakest one, which in a desktop computer is the small one inside the processor.</li><li>Screens faster than 90 Hz no longer make every movement cost two to four times as much. The desktop under the glass is copied less often.</li><li>The shadow of the tray panel no longer ends in a straight line.</li></ul></div></div></details>
+<details class="small" id="v0-3-1"><summary><b>0.3.1</b> <time datetime="2026-12-24"><span lang="pl">24 grudnia 2026</span><span lang="en">24 December 2026</span></time></summary><div><div lang="pl"><h3>Naprawione</h3><ul><li>Panel otwiera się od razu. Jego okno, shadery i obrazy czekają gotowe w tle, zamiast powstawać przy każdym kliknięciu, a animacja rusza z pierwszym widocznym obrazem. Ceną jest pamięć: w zasobniku program trzyma swoje urządzenie graficzne.</li></ul></div><div lang="en"><h3>Fixed</h3><ul><li>The tray panel opens at once. Its window, shaders and pictures now wait ready in the background instead of being made anew on every click, and the animation starts with the first visible picture. The price is memory: the program keeps its graphics device while it is in the tray.</li></ul></div></div></details>
+<details class="big" id="v0-3-0"><summary><b>0.3.0</b> <time datetime="2026-12-24"><span lang="pl">24 grudnia 2026</span><span lang="en">24 December 2026</span></time></summary><div><div lang="pl"><h3>Nowe</h3><ul><li>Samouczek przy pierwszym uruchomieniu. Od każdego objaśnienia biegnie kabel do miejsca, którego dotyczy. Można go powtórzyć w ustawieniach.</li><li>Po aktualizacji program raz pokazuje, co się zmieniło od poprzedniej wersji, i wskazuje nowe miejsca. Lista zostaje w ustawieniach.</li></ul><h3>Naprawione</h3><ul><li>Okno można przesuwać, powiększać, minimalizować i zamykać także wtedy, gdy program o coś pyta.</li></ul><figure><img src="media/tour-pl.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>Samouczek przy pierwszym uruchomieniu</figcaption></figure></div><div lang="en"><h3>New</h3><ul><li>A tour of the window on the first start. A cable runs from each explanation to the place it is about. Start it again in Settings.</li><li>After an update the program shows what changed since the version you had, once, and points at the new places. The list stays in Settings.</li></ul><h3>Fixed</h3><ul><li>The window can be moved, resized, minimised and closed while a question is open.</li></ul><figure><img src="media/tour-en.webp" width="1600" height="1000" loading="lazy" alt=""><figcaption>The tour on the first start</figcaption></figure></div></div></details>
+<details class="big" id="v0-2-0"><summary><b>0.2.0</b> <time datetime="2026-12-23"><span lang="pl">23 grudnia 2026</span><span lang="en">23 December 2026</span></time></summary><div><div lang="pl"><h3>Nowe</h3><ul><li>Przeprojektowane okno z modelami urządzeń i gniazd.</li><li>Thunderbolt i USB4: stacje dokujące z prędkością łącza oraz gniazda USB4 rozpoznane po układzie kontrolera.</li><li>Jeden instalator, który instaluje, aktualizuje i naprawia. Zamyka działającą kopię, zachowuje ustawienia i ostrzega, zanim zastąpi nowszą wersję.</li><li>Kontrolery z nazwą producenta.</li></ul><h3>Naprawione</h3><ul><li>Panel nie miga już pusty przy otwieraniu.</li><li>Klawiatury z makrami, na przykład HyperX Alloy Origins, nie są pokazywane jako myszy.</li><li>Prąd w mA nazywa się deklarowany, bo nikt go nie mierzy. Przy telefonach jest napis „nie zmierzono”.</li><li>Program nie radzi przełożyć urządzenia do portu, który może być tym samym gniazdem. Najpierw każe sprawdzić kabel.</li><li>Hub jest wolny dopiero wtedy, gdy któreś urządzenie w nim potrzebuje więcej.</li><li>Port nazwany przez właściciela USB-C jest rysowany jako USB-C.</li></ul></div><div lang="en"><h3>New</h3><ul><li>A redesigned window, with modelled devices and sockets.</li><li>Thunderbolt and USB4: docks with their link speed, and USB4 sockets known from their controller chip.</li><li>One installer that installs, updates or repairs. It closes a running copy, keeps settings and warns before it replaces a newer version.</li><li>Controllers named by their maker.</li></ul><h3>Fixed</h3><ul><li>The tray panel no longer flashes empty when it opens.</li><li>Keyboards with macros, such as the HyperX Alloy Origins, are not shown as mice.</li><li>The current in mA is called declared, because nobody measures it. Phones show "not measured".</li><li>No advice to move a device to a port that may be the same socket. The cable comes first.</li><li>A hub counts as slow only when a device on it needs more.</li><li>A port named USB-C by its owner is drawn as USB-C.</li></ul></div></div></details>
+<details class="big" id="v0-1-0"><summary><b>0.1.0</b> <time datetime="2026-12-22"><span lang="pl">22 grudnia 2026</span><span lang="en">22 December 2026</span></time></summary><div><div lang="pl"><p>Pierwsze wersje do testów.</p></div><div lang="en"><p>The first builds for testing.</p></div></div></details>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p class="logo"><svg viewBox="0 0 26 24" aria-hidden="true"><path d="M5 12h14M9.5 12 13.6 5H19M9.5 12l4.1 7H19" /><circle cx="4" cy="12" r="3.1"/><circle cx="21" cy="5" r="3"/><circle cx="21" cy="12" r="3"/><circle cx="21" cy="19" r="3"/></svg>USBscape</p>
+  <p><span lang="pl">Wolne oprogramowanie na licencji GPL-3.0. Możesz go używać, czytać kod, zmieniać i dzielić się nim.</span><span lang="en">Free software under GPL-3.0. Use it, read its code, change it and share it.</span></p>
+  <ul>
+    <li><a href="#app"><span lang="pl">W działaniu</span><span lang="en">See it work</span></a></li>
+    <li><a href="#says"><span lang="pl">Co mówi</span><span lang="en">What it says</span></a></li>
+    <li><a href="#names"><span lang="pl">Nazwy USB</span><span lang="en">USB names</span></a></li>
+    <li><a href="#download"><span lang="pl">Pobierz</span><span lang="en">Download</span></a></li>
+    <li><a href="#versions"><span lang="pl">Wersje</span><span lang="en">Versions</span></a></li>
+  </ul>
+  <ul>
+    <li><a href="https://github.com/PiotrSmola/ProjektBezNazwy2"><span lang="pl">Kod źródłowy</span><span lang="en">Source code</span></a></li>
+    <li><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/issues"><span lang="pl">Zgłoś problem</span><span lang="en">Report a problem</span></a></li>
+    <li><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/blob/main/CONTRIBUTING.md"><span lang="pl">Pomóż w rozwoju</span><span lang="en">Contribute</span></a></li>
+    <li><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/blob/main/SECURITY.md"><span lang="pl">Bezpieczeństwo</span><span lang="en">Security</span></a></li>
+    <li><a href="https://github.com/PiotrSmola/ProjektBezNazwy2/blob/main/LICENSE"><span lang="pl">Licencja</span><span lang="en">Licence</span></a></li>
+  </ul>
+  <p class="fine"><span lang="pl">Ta strona nie używa ciasteczek i niczego o Tobie nie zbiera. Thunderbolt, USB4, Windows i macOS to znaki towarowe swoich właścicieli.</span><span lang="en">This page uses no cookies and collects nothing about you. Thunderbolt, USB4, Windows and macOS are trademarks of their owners.</span></p>
+</footer>
+<script src="page.js"></script>
+</body>
 </html>

@@ -74,7 +74,7 @@ cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin --
 | `cli` | `usbscape-cli`, the same data in a terminal |
 | `art` | the Blender script that makes the pictures of devices and sockets |
 | `packaging`, `installer` | packages for all systems, resource and click-through checks |
-| `site` | the web page |
+| `site` | the web page. Edit `src/page.html`, `style.css` and `page.js`, then run `python3 site/build.py` |
 
 In `app/src`:
 
@@ -117,7 +117,7 @@ It prints how long one picture of the map and of the panel takes in typical situ
 
 ## Versions and packages
 
-The version lives only in `Cargo.toml`. Every package that others get has a new number and a section in [CHANGELOG.md](CHANGELOG.md), written for people who use the program. What deserves a mention in the program itself goes to `NEWS` in `app/src/tour.rs`.
+The version lives only in `Cargo.toml`. Every package that others get has a new number and a section in [CHANGELOG.md](CHANGELOG.md), written for people who use the program. What deserves a mention in the program itself goes to `NEWS` in `app/src/tour.rs`. After that and after building the packages, `python3 site/build.py` puts the new version, its history and the sizes of the packages on the web page.
 
 | Package | Made by |
 | --- | --- |

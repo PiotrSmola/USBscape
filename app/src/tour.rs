@@ -769,6 +769,13 @@ mod tests {
             }
         }
     }
+    /// `python3 site/build.py` brings it up to date.
+    #[test]
+    fn the_web_page_offers_this_version() {
+        let page = include_str!("../../site/index.html");
+        assert!(page.contains(&format!("USBscape-Setup-{VERSION}-x64.exe")));
+        assert!(page.contains(&format!("id=\"v{}\"", VERSION.replace('.', "-"))));
+    }
     #[test]
     fn a_bubble_never_covers_what_it_explains() {
         let area = rect(20., 92., 920., 508.);

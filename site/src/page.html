@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>USBscape</title>
+<meta name="claude:search" content="The home page of USBscape, a free program that maps the USB ports of a computer and finds devices that run slower than they could. Visitors move a plug between three sockets, watch films of the program, look up USB names, pick a package for Windows, Linux or macOS and read the history of versions. Blue, with rendered sockets and cables. In Polish and English.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="USBscape pokazuje, co w komputerze działa przez USB wolniej, niż może, i gdzie to przełożyć. / USBscape shows what in your computer runs slower over USB than it could, and where to plug it instead.">
+<meta name="theme-color" content="#1e3fd8">
+<link rel="icon" href="usbscape.ico">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>
+// The language of the browser, unless the visitor chose the other one.
+{ let l; try { l = localStorage.lang } catch {} document.documentElement.lang = /^(pl|en)$/.test(l) ? l : /^pl/.test(navigator.language) ? 'pl' : 'en' }
+</script>
+</head>
+<body>
+<a class="skip" href="#main">[[Przejdź do treści||Skip to content]]</a>
+<header>
+  <a class="logo" href="#top"><svg viewBox="0 0 26 24" aria-hidden="true"><path d="M5 12h14M9.5 12 13.6 5H19M9.5 12l4.1 7H19" /><circle cx="4" cy="12" r="3.1"/><circle cx="21" cy="5" r="3"/><circle cx="21" cy="12" r="3"/><circle cx="21" cy="19" r="3"/></svg>USBscape</a>
+  <nav aria-label="[[Strona||Page]]">
+    <a href="#app">[[W działaniu||See it work]]</a>
+    <a href="#says">[[Co mówi||What it says]]</a>
+    <a href="#names">[[Nazwy USB||USB names]]</a>
+    <a href="#versions">[[Wersje||Versions]]</a>
+  </nav>
+  <button id="lang" type="button"><span lang="pl">English</span><span lang="en">Polski</span></button>
+  <a class="get" href="#download">[[Pobierz||Download]]</a>
+  <svg class="cord" aria-hidden="true"><path class="back"/><path class="wire"/><rect class="tip" width="16" height="9" rx="2"/></svg>
+</header>
+
+<main id="main">
+<section id="top" class="hero">
+  <div class="words">
+    <h1>[[Te trzy gniazda wyglądają tak samo.||These three sockets look the same.]]</h1>
+    <p>[[W jednym z nich ten sam dysk kopiuje prawie 25 razy wolniej, a komputer o tym nie powie. USBscape powie. Pokazuje, co działa wolniej, niż może, i gdzie to przełożyć.||In one of them the same drive copies almost 25 times slower, and your computer will not tell you. USBscape will. It shows what runs slower than it could and where to plug it instead.]]</p>
+    <p class="act"><a class="button" id="direct" href="#download">[[Pobierz dla||Download for]] <span id="os">Windows</span></a> <a href="#download">[[Inne systemy||Other systems]]</a></p>
+    <p class="fine">[[Za darmo, z otwartym kodem. Wersja {version}.||Free and open source. Version {version}.]]</p>
+  </div>
+  <form class="bench" aria-label="[[Przełóż dysk||Move the drive]]">
+    <img class="plate" src="media/plate.webp" width="2000" height="860" alt="">
+    <img class="ssd" src="media/ssd.webp" width="1100" height="860" alt="">
+    <label data-n="0"><input type="radio" name="socket" value="0" checked> <b>[[Gniazdo 1||Socket 1]]</b> <i>480 Mb/s</i></label>
+    <label data-n="1"><input type="radio" name="socket" value="1"> <b>[[Gniazdo 2||Socket 2]]</b> <i>5 Gb/s</i></label>
+    <label data-n="2"><input type="radio" name="socket" value="2"> <b>[[Gniazdo 3||Socket 3]]</b> <i>10 Gb/s</i></label>
+    <svg class="cable" aria-hidden="true"><path class="shade"/><path class="tube"/><path class="core"/><path class="flow"/></svg>
+    <div class="plug" aria-hidden="true"><img class="metal" src="media/plug-tip.webp" width="1080" height="912" alt=""><img class="grip" src="media/plug.webp" width="1080" height="912" alt=""></div>
+    <p class="hint">[[Przeciągnij wtyczkę||Drag the plug]]</p>
+  </form>
+  <div class="result" aria-live="polite">
+    <p class="rate"><strong id="rate">41</strong> MB/s</p>
+    <div class="copy">
+      <p><b>[[50 GB skopiujesz w||50 GB copy in]] <span id="time">20 min 13 s</span></b></p>
+      <div class="bar"><span id="bar"></span></div>
+      <p class="fine"><span id="done">0,0</span> GB [[w prawdziwym tempie||at the real pace]]</p>
+    </div>
+  </div>
+</section>
+
+<section id="app" class="show">
+  <h2>[[Tak wygląda w działaniu||See it work]]</h2>
+  <div class="tabs" role="tablist" aria-label="[[Części programu||Parts of the program]]"></div>
+  <figure id="film" role="tabpanel" tabindex="0">
+    <video muted loop playsinline preload="none" width="1600" height="1000"></video>
+    <button type="button" id="play" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="stop" d="M6 4v12M14 4v12"/><path class="go" d="M6 3.5v13l11-6.5z"/></svg><span class="hide">[[Zatrzymaj lub wznów film||Pause or play the film]]</span></button>
+    <figcaption></figcaption>
+  </figure>
+  <p class="fine">[[Filmy nagrane w samym programie, na jego przykładowych danych.||Recorded in the program itself, with its sample data.]]</p>
+</section>
+
+<section id="says" class="says">
+  <h2>[[Mówi, co jest nie tak i co z tym zrobić||It says what is wrong and what to do]]</h2>
+  <p class="lead">[[To zdania z programu, nie z reklamy.||These sentences come from the program, not from an advert.]]</p>
+  <ul>
+    <li><img src="media/storage.webp" width="324" height="324" loading="lazy" alt=""><blockquote>[[Pendrive 64 GB działa wolniej, niż potrafi. Przełóż go do portu 5.||USB stick 64 GB is slower than it can be. Move it to port 5.]]</blockquote><p>[[Mapa pokazuje łącze każdego urządzenia i to, ile potrafi ono samo. Gdy w komputerze jest wolne szybsze gniazdo, prowadzi do niego blady kabel.||The map shows the link of every device and what the device itself can do. When a faster socket is free, a pale cable leads to it.]]</p></li>
+    <li><img src="media/phone.webp" width="324" height="324" loading="lazy" alt=""><blockquote>[[To wina kabla. „Od telefonu” daje tylko 480 Mb/s.||It is the cable. “From the phone” only reaches 480 Mb/s.]]</blockquote><p>[[Wiele kabli USB-C służy głównie do ładowania i wygląda tak samo jak szybkie. Zmierz dysk, zmień kabel i zmierz jeszcze raz.||Many USB-C cables are made mostly for charging and look just like fast ones. Measure a drive, swap the cable and measure again.]]</p></li>
+    <li><img src="media/disk.webp" width="324" height="324" loading="lazy" alt=""><blockquote>[[Po około 38 GB ciągłego zapisu prędkość spada do 420 MB/s.||After about 38 GB of continuous writing the speed falls to 420 MB/s.]]</blockquote><p>[[Krótki test tego nie pokaże. Test wytrzymałości zapisuje tak długo, aż dysk zapełni swoją szybką pamięć.||A short benchmark does not show this. The endurance test keeps writing until the drive fills its fast cache.]]</p></li>
+    <li><img src="media/card.webp" width="324" height="324" loading="lazy" alt=""><blockquote>[[Odczytane dane różnią się od zapisanych. Skopiuj pliki z tego nośnika.||Data read back differs from what was written. Copy your files off this drive.]]</blockquote><p>[[Tanie karty i pendrive’y potrafią udawać większe, niż są, i gubić pliki. Program zapisuje całe wolne miejsce i odczytuje je z powrotem.||Cheap cards and sticks may pretend to be larger than they are and lose files. The program fills the free space and reads all of it back.]]</p></li>
+    <li><img src="media/mouse.webp" width="324" height="324" loading="lazy" alt=""><blockquote>[[Lewy przycisk klika sam.||Left button clicks by itself.]]</blockquote><p>[[Drugie kliknięcie w mniej niż 40 ms od puszczenia to nie palec, tylko zużyty przełącznik. Test myszy to wyłapie.||A second click within 40 ms of the release is not a finger but a worn switch. The mouse test catches it.]]</p></li>
+  </ul>
+</section>
+
+<section id="names" class="names">
+  <h2>[[Jedna prędkość, kilka nazw||One speed, several names]]</h2>
+  <p class="lead">[[USB 3.0, 3.1 Gen 1 i 3.2 Gen 1 to dokładnie to samo. Znajdź napis z pudełka i zobacz, co naprawdę znaczy.||USB 3.0, 3.1 Gen 1 and 3.2 Gen 1 are exactly the same thing. Find the words from the box and see what they mean.]]</p>
+  <div class="wide"><table>
+    <thead><tr><th scope="col">[[Prędkość łącza||Link speed]]</th><th scope="col">[[Tak bywa nazywana||Names in use]]</th><th scope="col">[[Dysk kopiuje||A drive copies]]</th><th scope="col">[[50 GB trwa||50 GB take]]</th></tr></thead>
+    <tbody>
+    <tr style="--w:4px;--c:#1f5eff"><th scope="row">480 Mb/s</th><td>USB 2.0, Hi-Speed</td><td>40 MB/s</td><td>21 min</td></tr>
+    <tr style="--w:8px;--c:#0b8f83"><th scope="row">5 Gb/s</th><td>USB 3.0, USB 3.1 Gen 1, USB 3.2 Gen 1, SuperSpeed</td><td>430 MB/s</td><td>2 min</td></tr>
+    <tr style="--w:12px;--c:#17994a"><th scope="row">10 Gb/s</th><td>USB 3.1 Gen 2, USB 3.2 Gen 2, SuperSpeed+</td><td>1000 MB/s</td><td>50 s</td></tr>
+    <tr style="--w:16px;--c:#7a3ff0"><th scope="row">20 Gb/s</th><td>USB 3.2 Gen 2×2</td><td>2000 MB/s</td><td>25 s</td></tr>
+    <tr style="--w:20px;--c:#c2307f"><th scope="row">40 Gb/s</th><td>USB4, Thunderbolt 3, Thunderbolt 4</td><td>3000 MB/s</td><td>17 s</td></tr>
+    <tr style="--w:24px;--c:#12151c"><th scope="row">80 Gb/s</th><td>USB4 2.0, Thunderbolt 5</td><td>6000 MB/s</td><td>8 s</td></tr>
+    </tbody>
+  </table></div>
+  <p class="fine">[[Kopiowanie: około, z dyskiem, który nadąża. O wyniku decyduje najwolniejsza z trzech części: gniazdo, kabel albo urządzenie.||Copying: about, with a drive that keeps up. The slowest of the three parts decides: the socket, the cable or the device.]]</p>
+</section>
+
+<section id="download" class="download">
+  <h2>[[Wybierz swój system||Pick your system]]</h2>
+  <div class="systems" role="radiogroup" aria-label="[[System||System]]">
+    <label><input type="radio" name="system" value="windows" checked>Windows</label>
+    <label><input type="radio" name="system" value="linux">Linux</label>
+    <label><input type="radio" name="system" value="macos">macOS</label>
+  </div>
+  <p class="found" hidden>[[Wygląda na to, że masz ten system.||This looks like the system you have.]]</p>
+
+  <div class="system" id="windows">
+    <div class="files">
+      <a class="button" href="{exe}">[[Pobierz instalator||Download the installer]]</a>
+      <p>[[{exe.size}, wersja {version}, Windows 10 i 11 (x64)||{exe.size}, version {version}, Windows 10 and 11 (x64)]]</p>
+      <p><a href="{zip}">[[Wersja bez instalacji (ZIP)||Portable version (ZIP)]]</a></p>
+    </div>
+    <div class="how">
+      <p>[[Jeden plik instaluje program albo aktualizuje starszą wersję. Ustawienia, nazwy portów i historia zostają. Nie potrzebuje praw administratora.||One file installs the program or updates an older version. Settings, port names and history stay. It needs no administrator rights.]]</p>
+      <p>[[Windows ostrzeże, że nie zna wydawcy, bo plik nie ma płatnego podpisu. Wybierz <b>Więcej informacji</b>, potem <b>Uruchom mimo to</b>.||Windows will warn about an unknown publisher, because the file has no paid signature. Choose <b>More info</b>, then <b>Run anyway</b>.]]</p>
+    </div>
+    <dl>
+      <dt>[[Tylko tutaj||Only here]]</dt><dd>[[Raporty myszy aż do 8000 na sekundę i test jednej wybranej klawiatury. Otwieranie urządzenia w Menedżerze urządzeń.||Mouse reports up to 8000 a second and tests of one chosen keyboard. A device opens in the Device Manager.]]</dd>
+      <dt>[[Gdy czeka przy zegarze||While it waits by the clock]]</dt><dd>[[0% procesora, około 125 MB pamięci. Tyle kosztuje panel, który otwiera się od razu.||0% of the processor, about 125 MB of memory. That is the price of a panel that opens at once.]]</dd>
+    </dl>
+  </div>
+
+  <div class="system" id="linux" hidden>
+    <div class="files">
+      <a class="button" href="{deb}">[[Pobierz .deb||Download .deb]]</a>
+      <p>[[{deb.size}, wersja {version}, Debian i Ubuntu 22.04 lub nowsze (x64)||{deb.size}, version {version}, Debian and Ubuntu 22.04 or newer (x64)]]</p>
+      <p><a href="{rpm}">[[.rpm dla Fedory i openSUSE||.rpm for Fedora and openSUSE]]</a>, [[{rpm.size}||{rpm.size}]]</p>
+      <p><a href="{tar}">[[Archiwum ze skryptem instalacji||Archive with an install script]]</a>, [[{tar.size}||{tar.size}]]</p>
+    </div>
+    <div class="how">
+      <p>[[W folderze z pobranym plikiem:||In the folder with the package:]]</p>
+      <div class="code"><code>sudo apt install ./USBscape-*.deb</code><button type="button">[[Kopiuj||Copy]]</button></div>
+      <div class="code"><code>sudo dnf install ./USBscape-*.rpm</code><button type="button">[[Kopiuj||Copy]]</button></div>
+      <p>[[Nowszą wersję instaluje się tak samo.||A newer version installs the same way.]]</p>
+    </div>
+    <dl>
+      <dt>[[Panel przy ikonie||Panel at the icon]]</dt><dd>[[Działa w X11. W Waylandzie programy nie mogą ustawiać okien, więc ikona ma menu z listą urządzeń. W GNOME potrzebne jest rozszerzenie AppIndicator, w Ubuntu już jest.||Works on X11. Wayland does not let programs place windows, so there the icon has a menu with every device. GNOME needs the AppIndicator extension, Ubuntu has it.]]</dd>
+      <dt>[[Gdy czeka w zasobniku||While it waits in the tray]]</dt><dd>[[0% procesora, 17 MB pamięci.||0% of the processor, 17 MB of memory.]]</dd>
+    </dl>
+  </div>
+
+  <div class="system" id="macos" hidden>
+    <div class="files">
+      <a class="button" href="{pkg}">[[Pobierz instalator||Download the installer]]</a>
+      <p>[[Wersja {version}, macOS 11 lub nowszy, Apple Silicon i Intel||Version {version}, macOS 11 or newer, Apple Silicon and Intel]]</p>
+      <p><a href="{mac}">[[Sama aplikacja (ZIP)||Just the app (ZIP)]]</a></p>
+    </div>
+    <div class="how">
+      <p>[[To wersja próbna. Kompilator nie ma do niej uwag, ale nikt jeszcze nie sprawdził jej na prawdziwym Macu. Jeśli spróbujesz, <a href="{repo}/issues">napisz, jak działa</a>.||This one is a trial. The compiler is happy with it, but nobody has tried it on a real Mac yet. If you do, <a href="{repo}/issues">tell us how it went</a>.]]</p>
+      <p>[[macOS zatrzyma ją przy pierwszym uruchomieniu, bo nie ma płatnego podpisu. W <b>Ustawieniach systemowych → Prywatność i ochrona</b> wybierz <b>Otwórz mimo to</b>.||macOS stops it on the first start, because it has no paid signature. In <b>System Settings → Privacy &amp; Security</b> choose <b>Open Anyway</b>.]]</p>
+    </div>
+    <dl>
+      <dt>[[Czego tu brakuje||What is missing]]</dt><dd>[[System nie zdradza wolnych portów ani pełnego stanu dysków USB, więc mapa pokazuje tylko podłączone urządzenia, a zamiast SMART jest co najwyżej „dobry” lub „zły”.||The system does not reveal free ports or the full condition of USB disks. The map shows only what is plugged in, and SMART is a yes or no at most.]]</dd>
+    </dl>
+  </div>
+  <ul class="facts">
+    <li>[[Nigdy nie łączy się z internetem||Never connects to the internet]]</li>
+    <li>[[Bez konta, reklam i sterowników||No account, adverts or drivers]]</li>
+    <li>[[Po polsku i angielsku||In English and Polish]]</li>
+  </ul>
+</section>
+
+<section id="versions" class="versions">
+  <div class="side">
+    <h2>[[Każda wersja,<br>każda poprawka||Every version,<br>every fix]]</h2>
+    <p>[[Pierwsza liczba to na razie 0, bo program jest młody. Druga rośnie z nowymi funkcjami, trzecia z poprawkami.||The first number is still 0, because the program is young. The second grows with new features, the third with fixes.]]</p>
+    <p><button type="button" id="all" aria-pressed="false">[[Rozwiń wszystkie||Open all]]</button></p>
+  </div>
+  <div class="list">
+{versions}
+  </div>
+</section>
+</main>
+
+<footer>
+  <p class="logo"><svg viewBox="0 0 26 24" aria-hidden="true"><path d="M5 12h14M9.5 12 13.6 5H19M9.5 12l4.1 7H19" /><circle cx="4" cy="12" r="3.1"/><circle cx="21" cy="5" r="3"/><circle cx="21" cy="12" r="3"/><circle cx="21" cy="19" r="3"/></svg>USBscape</p>
+  <p>[[Wolne oprogramowanie na licencji GPL-3.0. Możesz go używać, czytać kod, zmieniać i dzielić się nim.||Free software under GPL-3.0. Use it, read its code, change it and share it.]]</p>
+  <ul>
+    <li><a href="#app">[[W działaniu||See it work]]</a></li>
+    <li><a href="#says">[[Co mówi||What it says]]</a></li>
+    <li><a href="#names">[[Nazwy USB||USB names]]</a></li>
+    <li><a href="#download">[[Pobierz||Download]]</a></li>
+    <li><a href="#versions">[[Wersje||Versions]]</a></li>
+  </ul>
+  <ul>
+    <li><a href="{repo}">[[Kod źródłowy||Source code]]</a></li>
+    <li><a href="{repo}/issues">[[Zgłoś problem||Report a problem]]</a></li>
+    <li><a href="{repo}/blob/main/CONTRIBUTING.md">[[Pomóż w rozwoju||Contribute]]</a></li>
+    <li><a href="{repo}/blob/main/SECURITY.md">[[Bezpieczeństwo||Security]]</a></li>
+    <li><a href="{repo}/blob/main/LICENSE">[[Licencja||Licence]]</a></li>
+  </ul>
+  <p class="fine">[[Ta strona nie używa ciasteczek i niczego o Tobie nie zbiera. Thunderbolt, USB4, Windows i macOS to znaki towarowe swoich właścicieli.||This page uses no cookies and collects nothing about you. Thunderbolt, USB4, Windows and macOS are trademarks of their owners.]]</p>
+</footer>
+<script src="page.js"></script>
+</body>
+</html>

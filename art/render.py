@@ -2,6 +2,7 @@
 
     python -m venv blender && blender/bin/pip install bpy pillow
     blender/bin/python art/render.py app/assets/art [name...]
+    blender/bin/python art/render.py site/media plate plug plug-tip ssd
 
 Everything is modelled here from simple solids, in millimetres where real
 measures matter (the sockets). No downloaded models or textures.
@@ -9,7 +10,7 @@ measures matter (the sockets). No downloaded models or textures.
 import math, os, sys
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 out = os.path.abspath(sys.argv[1])
 only = sys.argv[2:]
@@ -1004,5 +1005,91 @@ def port(name):
     save("port-" + name)
 
 
+# The scene on the web page: three sockets, a plug to move between them and a
+# drive. All of it is seen from one side, so that the page can put the plug in.
+# site/page.js knows these measures.
+
+AZIMUTH, HEIGHT, GAP = 24, 20, 27
+
+
+def look(size, width, target, height=HEIGHT):
+    a, up = math.radians(-90 + AZIMUTH), math.radians(height)
+    eye = Vector((math.cos(a) * math.cos(up), math.sin(a) * math.cos(up), math.sin(up)))
+    camera(tuple(Vector(target) + eye * 80), width, target)
+
+
+def lamps(t, k):
+    v = Vector(t)
+    light(tuple(v + Vector((-9, -16, 17)) * k), 10 * k, 5200 * k * k, aim=t)
+    light(tuple(v + Vector((14, -16, 2)) * k), 8 * k, 1700 * k * k, (0.75, 0.86, 1), t)
+    light(tuple(v + Vector((2, 14, 16)) * k), 8 * k, 1500 * k * k, (0.85, 0.92, 1), t)
+    bpy.context.scene.world.node_tree.nodes["Background"].inputs[1].default_value = 0.6
+
+
+def plate():
+    """The front of a case with three sockets that look the same."""
+    reset((2000, 860), 192)
+    paint, turn = mat((0.022, 0.075, 0.80), 0, 0.42, coat=0.25), (math.pi / 2, 0, 0)
+    o = slab((0, 1.6, 0), (90, 25, 3.2), 6, paint, 0.7, turn)
+    for i in (-1, 0, 1):
+        cut(o, slab((i * GAP, 1.6, 0), (14.4, 7.0, 9), 0.9, paint, 0, turn))
+        before = set(bpy.context.collection.objects)
+        frame_a()
+        tongue_a((0.012, 0.012, 0.015))
+        for new in set(bpy.context.collection.objects) - before:
+            new.location.x += i * GAP
+            new.location.y += 0.25
+    look((2000, 860), 100, (0, 0, 0))
+    lamps((0, 0, 0), 2.6)
+    save("plate")
+
+
+def plug(metal=False):
+    """A USB-A plug that points away. Its metal end is a picture of its own, because
+    it disappears in a socket."""
+    reset((1080, 912), 160)
+    rubber, turn = mat((0.02, 0.022, 0.028), 0, 0.48), (math.pi / 2, 0, 0)
+    end = [box((0, 6.0, 0), (12.0, 12.0, 4.5), STEEL(), 0.35)]
+    end += [box((x * 2.9, 7.5, 2.26), (2.2, 2.4, 0.12), BLACK(), 0.05) for x in (-1, 1)]
+    slab((0, -8.5, 0), (15.6, 8.0, 17), 1.8, rubber, 0.8, turn)
+    slab((0, -8.5, 4.02), (6.4, 6.4, 0.05), 0.6, mat((0.06, 0.065, 0.08), 0, 0.35), 0.01)
+    for i in range(4):
+        cyl((0, -17.6 - i * 1.3, 0), 2.9 - i * 0.2, 0.85, rubber, turn, 0.25)
+    cyl((0, -19.3, 0), 1.9, 6.5, rubber, turn, 0.2)
+    for o in bpy.context.collection.objects:
+        if (o in end) != metal:
+            o.is_holdout, o.hide_render = metal, not metal
+    look((1080, 912), 36, (0, -6, 0))
+    lamps((0, -6, 0), 1.5)
+    save("plug-tip" if metal else "plug")
+
+
+def ssd():
+    """The drive without its cable, which the page draws."""
+    reset((1100, 860), 192)
+    disk()
+    for o in list(bpy.context.collection.objects):
+        if o.type == "CURVE":
+            bpy.data.objects.remove(o)
+    cyl((1.36, 0, 0.12), 0.055, 0.12, RUBBER(), (0, math.pi / 2, 0), 0.01)
+    bpy.context.view_layer.update()
+    turn = Matrix.Rotation(math.radians(225), 4, "Z")
+    for o in bpy.context.collection.objects:
+        o.matrix_world = turn @ o.matrix_world
+    look((1100, 860), 3.0, (-0.1, -0.1, 0.1), 40)
+    light((-2.5, -1.5, 5), 3, 330)
+    light((4.5, 1.5, 1.8), 2, 420, (0.8, 0.89, 1), thin=0.3)
+    light((-4.5, 2.2, 1.2), 2, 330, (0.88, 0.94, 1), thin=0.3)
+    light((0, 4, 4.5), 3, 300)
+    save("ssd")
+
+
+PAGE = {"plate": plate, "plug": plug, "plug-tip": lambda: plug(True), "ssd": ssd}
+
 for name in only or [*DEVICES, *("port-" + s for s in SOCKETS)]:
-    port(name[5:]) if name.startswith("port-") else device(name)
+    if name in PAGE:
+        PAGE[name]()
+    elif name.startswith("port-"):
+        port(name[5:])
+    else:
+        device(name)
