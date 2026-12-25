@@ -32,6 +32,25 @@ windows-sys = { workspace = true, features = [
  "Win32_System_Com", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_UI_HiDpi", "Win32_UI_Input"
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+x11rb = { version = "0.13", default-features = false }
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+ "std", "NSAppleEventManager", "NSArray", "NSData", "NSGeometry", "NSLocale", "NSObject",
+ "NSProcessInfo", "NSString", "objc2-core-foundation"
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+ "std", "NSAccessibility", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSImage",
+ "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSStatusBar",
+ "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace",
+ "objc2-core-foundation"
+] }
+
 [build-dependencies]
 winresource = "0.1"
 

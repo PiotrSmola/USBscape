@@ -487,6 +487,7 @@ fn panel_and_toast_open_the_window() {
             ),
             icon: None,
             corner: None,
+            scale: 1.,
             behind: None,
         };
         let mut rig = Rig::new(true, place.size);
@@ -1096,6 +1097,7 @@ fn platform_place(surface: Surface) -> Place {
         pane: Rect::from_min_size(pos2(24., 24.), pane),
         icon: panel.then_some(icon),
         corner: None,
+        scale: 1.,
         behind: None,
     }
 }

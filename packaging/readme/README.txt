@@ -16,9 +16,10 @@ First steps
 3. Open "Tests" to measure a drive or a cable or to try your mouse,
    keyboard, microphone or headphones.
 
-On Windows the program stays by the clock when you close the window.
-Click its icon there for a small panel with your devices. To quit,
-right-click the icon and choose "Quit".
+When you close the window, the program stays by the clock, on a Mac in
+the menu bar. Click its icon there for a small panel with your devices.
+To quit, right-click the icon and choose "Quit". GNOME shows the icon
+only with the AppIndicator extension, which Ubuntu already has.
 
 
 Good to know
@@ -52,7 +53,8 @@ Windows:           Settings, Apps, USBscape, Uninstall
 Debian, Ubuntu:    sudo apt remove usbscape
 Fedora:            sudo dnf remove usbscape
 Other Linux:       ./uninstall.sh in the folder with the program
-macOS:             move USBscape from Applications to the Trash
+macOS:             turn off "Start with the system" in Settings, then
+                   move USBscape from Applications to the Trash
 
 Your settings and history stay in this folder until you delete it:
 

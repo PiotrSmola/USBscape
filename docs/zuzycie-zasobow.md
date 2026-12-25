@@ -6,6 +6,22 @@ Pomiar z 22 grudnia 2026, Windows na GitHub Actions, wersja release. „Przed”
 
 **Od wersji 0.3.1 zasobnik wygląda inaczej:** panel czeka gotowy w tle, żeby otwierał się od razu. Procesor dalej stoi na 0%, ale karta graficzna i jej pamięć nie są już zwalniane. Poniższe 2–12 MB w zasobniku dotyczą starszych wersji. Teraz będzie to ok. 125 MB, tyle pokazał Menedżer zadań tuż po zamknięciu panelu na komputerze z Windows 11.
 
+**Wersja 0.6.0 nie kosztuje więcej niż 0.5.0**, mimo ikony w zasobniku, panelu i powiadomień w Linuksie. Średnia z dwóch prób:
+
+| Sytuacja (Linux, bez karty graficznej) | 0.5.0 | 0.6.0 |
+| --- | ---: | ---: |
+| Mapa, nic się nie rusza | 0% rdzenia | 0% rdzenia |
+| Kursor nad innym programem | 0% rdzenia | 0% rdzenia |
+| Kursor krąży nad pustym miejscem mapy | 30% rdzenia | 31% rdzenia |
+| Kursor jeździ po całym oknie | 110% rdzenia | 113% rdzenia |
+| Pamięć z otwartą mapą | 167 MB | 166 MB |
+| Sam zasobnik, bez okna | nie było | 0% rdzenia, 17 MB |
+| Panel otwarty, nic się nie rusza | nie było | 0% rdzenia |
+| Program na dysku (Linux) | 18,7 MB | 20,4 MB |
+| Program na dysku (Windows) | 13,6 MB | 13,6 MB |
+
+W Linuksie panel nie czeka w tle jak na Windows, tylko powstaje po kliknięciu. Bez karty graficznej trwa to ok. ćwierć sekundy, a za to w zasobniku program prawie nic nie zajmuje. Pół minuty po zamknięciu okna oddaje pamięć systemowi. Na macOS nic jeszcze nie zmierzono.
+
 **Wersja 0.5.0 nie kosztuje więcej niż 0.4.0**, mimo stanu dysków, kart pamięci i nowych modeli urządzeń. Ten sam pomiar co niżej, średnia z dwóch prób:
 
 | Sytuacja (Linux, bez karty graficznej) | 0.4.0 | 0.5.0 |

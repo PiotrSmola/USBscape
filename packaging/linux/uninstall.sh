@@ -10,6 +10,7 @@ for name in usbscape usbscape-cli; do
     unlink "$link"
   fi
 done
+rm -f "${XDG_CONFIG_HOME:-${HOME:?}/.config}/autostart/USBscape.desktop"
 rm -f "${data:?}/applications/USBscape.desktop" "${data:?}/icons/hicolor/256x256/apps/usbscape.png"
 for file in usbscape usbscape-cli README.txt CZYTAJ.txt LICENSE OFL.txt THIRD-PARTY.txt CHANGELOG.md uninstall.sh; do
   rm -f "${app:?}/${file:?}"

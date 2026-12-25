@@ -1,5 +1,6 @@
 //! The tray icon lives in a native window with its own thread and message loop,
 //! so it works while no other window exists.
+use super::spot::{Spot, grow, layout};
 use crate::{Action, Mail, Msg, glass::Shot};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -75,7 +76,11 @@ pub fn wake() {
 /// Wait for a message with no window open. The event loop library keeps a
 /// hidden window on this thread, so broadcasts from other programs still have
 /// to be answered. Posted messages stay queued for the next real window.
-pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
+pub fn wait<T>(
+    _: &mut crate::pump::Events,
+    inbox: &Receiver<T>,
+    limit: Option<Duration>,
+) -> Result<T, RecvTimeoutError> {
     let end = limit.map(|d| Instant::now() + d);
     loop {
         match inbox.try_recv() {
@@ -226,89 +231,9 @@ pub fn properties(instance: &str) {
 pub fn double_click() -> Duration {
     Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
 }
-/// Screen rectangle of the panel or toast, and what part of it is visible.
-struct Spot {
-    window: RECT,
-    pane: RECT,
-    neck: Option<RECT>,
-    scale: f32,
-}
 static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
 static VIEW: AtomicIsize = AtomicIsize::new(0);
 
-fn grow(r: RECT, by: i32) -> RECT {
-    RECT {
-        left: r.left - by,
-        top: r.top - by,
-        right: r.right + by,
-        bottom: r.bottom + by,
-    }
-}
-fn both(a: RECT, b: RECT) -> RECT {
-    RECT {
-        left: a.left.min(b.left),
-        top: a.top.min(b.top),
-        right: a.right.max(b.right),
-        bottom: a.bottom.max(b.bottom),
-    }
-}
-fn cut(a: RECT, b: RECT) -> RECT {
-    RECT {
-        left: a.left.max(b.left),
-        top: a.top.max(b.top),
-        right: a.right.min(b.right),
-        bottom: a.bottom.min(b.bottom),
-    }
-}
-/// Next to the tray icon, inside the work area. `size` is in points.
-fn layout(icon: RECT, screen: RECT, work: RECT, scale: f32, size: [f32; 2], panel: bool) -> Spot {
-    let px = |v: f32| (v * scale).round() as i32;
-    let gap = px(12.);
-    let w = px(size[0]).min(work.right - work.left - 2 * gap);
-    let h = px(size[1]).min(work.bottom - work.top - 2 * gap);
-    let (cx, cy) = ((icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2);
-    let left = (cx - w * 3 / 4)
-        .min(work.right - gap - w)
-        .max(work.left + gap);
-    let top = (cy - h / 2).min(work.bottom - gap - h).max(work.top + gap);
-    let pane = RECT {
-        left,
-        top,
-        right: left + w,
-        bottom: top + h,
-    };
-    // With the icon in the overflow window or a side taskbar there is no neck.
-    let above = cy < work.top || cy >= work.bottom;
-    let inside = cx > left + px(50.) && cx < left + w - px(50.);
-    let neck = (panel && above && inside).then(|| {
-        let half = (icon.right - icon.left) / 2 + px(14.);
-        let column = RECT {
-            left: cx - half,
-            right: cx + half,
-            ..grow(icon, px(10.))
-        };
-        cut(
-            both(
-                column,
-                RECT {
-                    left: cx,
-                    top: cy,
-                    right: cx,
-                    bottom: pane.top.max(cy),
-                },
-            ),
-            screen,
-        )
-    });
-    let shadow = cut(grow(pane, px(24.)), work);
-    let window = neck.map_or(shadow, |n| both(shadow, n));
-    Spot {
-        window,
-        pane,
-        neck,
-        scale,
-    }
-}
 pub fn place(surface: crate::Surface) -> crate::Place {
     let panel = surface == crate::Surface::Panel;
     unsafe {
@@ -345,21 +270,7 @@ pub fn place(surface: crate::Surface) -> crate::Place {
         let scale = dpi.max(96) as f32 / 96.;
         let size = if panel { crate::PANEL } else { crate::TOAST };
         let spot = layout(icon, m.rcMonitor, m.rcWork, scale, size, panel && found);
-        let w = spot.window;
-        let points = |r: RECT| {
-            let v = |v: i32, from: i32| (v - from) as f32 / scale;
-            egui::Rect::from_min_max(
-                egui::pos2(v(r.left, w.left), v(r.top, w.top)),
-                egui::pos2(v(r.right, w.left), v(r.bottom, w.top)),
-            )
-        };
-        let place = crate::Place {
-            size: points(w).size(),
-            pane: points(spot.pane),
-            icon: spot.neck.map(|_| points(icon)),
-            corner: Some(egui::vec2(w.left as f32, w.top as f32)),
-            behind: screenshot(w),
-        };
+        let place = spot.place(icon, screenshot(spot.window));
         if let Ok(mut s) = SPOT.lock() {
             *s = Some(spot)
         }
@@ -754,6 +665,29 @@ pub fn close() {
         }
     }
 }
+/// The system has notifications of its own, but ours fit the panel.
+pub fn tell(_: &crate::Toast, _: &str) -> bool {
+    false
+}
+/// Whether the panel can wait out of sight, so that a click only shows it.
+pub fn parks() -> bool {
+    true
+}
+/// The real desktop never shows around our windows, only a picture of it.
+pub const SHEER: bool = false;
+/// The window library already tells.
+pub fn dark() -> Option<bool> {
+    None
+}
+/// Showing the panel already gives it the focus.
+pub fn seize() {}
+pub fn popup(view: egui::ViewportBuilder, _: &crate::Place) -> egui::ViewportBuilder {
+    view
+}
+/// Whether a panel can be put next to the icon.
+pub fn panels() -> bool {
+    true
+}
 pub fn accepts_toast() -> bool {
     let mut state = 0;
     // Quiet during games, presentations and full-screen video.
@@ -926,7 +860,7 @@ fn icon(op: u32) -> bool {
             ..zeroed()
         };
         fill(&mut item.szTip, "USBscape");
-        let mut data = crate::icon(LEVEL.load(Relaxed)).rgba;
+        let mut data = crate::icon(LEVEL.load(Relaxed), 32).rgba;
         for px in data.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
@@ -964,7 +898,7 @@ pub fn stop() {
         icon(NIM_DELETE);
     }
 }
-pub fn status(level: u8) {
+pub fn status(level: u8, _: impl FnOnce() -> Vec<crate::Line>) {
     if LEVEL.swap(level, Relaxed) != level && !tray().is_null() {
         icon(NIM_MODIFY);
     }
@@ -1103,51 +1037,10 @@ pub fn start(mail: &Mail, settings: &storage::Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
-        RECT {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
     #[test]
     fn the_name_of_a_card_tells_its_maker_and_model() {
         let id = "PCI\\VEN_10DE&DEV_2C05&SUBSYS_53361462&REV_A1";
         assert_eq!(card(id), Some((0x10DE, 0x2C05)));
         assert_eq!(card("ROOT\\BasicDisplay"), None);
-    }
-    #[test]
-    fn panel_stays_on_screen_and_grows_from_the_icon() {
-        let screen = r(0, 0, 1920, 1080);
-        // Taskbar at the bottom, icon near the clock.
-        let icon = r(1700, 1036, 1724, 1076);
-        let s = layout(icon, screen, r(0, 0, 1920, 1032), 1., [720., 596.], true);
-        assert_eq!((s.pane.right, s.pane.bottom), (1892, 1020));
-        let n = s.neck.unwrap();
-        assert!(n.left < 1700 && n.right > 1724 && n.bottom == 1080);
-        assert!(s.window.bottom == 1080 && s.window.right <= 1920);
-        // Icon in the overflow window, above the taskbar.
-        let s = layout(
-            r(1700, 900, 1724, 940),
-            screen,
-            r(0, 0, 1920, 1032),
-            1.,
-            [720., 596.],
-            true,
-        );
-        assert!(s.neck.is_none());
-        // A small screen at 150%.
-        let small = r(0, 0, 1366, 768);
-        let work = r(0, 0, 1366, 708);
-        let s = layout(
-            r(1200, 710, 1236, 766),
-            small,
-            work,
-            1.5,
-            [720., 596.],
-            true,
-        );
-        assert!(s.pane.top >= 0 && s.pane.bottom <= 708 && s.pane.left >= 0);
     }
 }

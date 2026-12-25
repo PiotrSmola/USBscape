@@ -29,8 +29,10 @@ pub enum Msg {
     /// What a disk says about itself, by the key of the disk.
     Health(String, Box<health::Answer>),
     Error(String),
-    #[cfg_attr(unix, allow(dead_code))]
     Do(Action),
+    /// The port of a notification or of a line in the menu, and whether to test.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Answer(String, bool),
 }
 /// Sends messages and wakes whichever window is open. With no window the main
 /// thread waits on the channel itself.

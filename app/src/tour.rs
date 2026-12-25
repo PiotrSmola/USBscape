@@ -118,7 +118,29 @@ const STEPS: [Step; 7] = [
     ),
 ];
 /// Newest first. Only what someone notices, the rest is in CHANGELOG.md.
-const NEWS: [News; 7] = [
+const NEWS: [News; 8] = [
+    News {
+        version: "0.6.0",
+        items: &[Item {
+            title: (
+                "At home on Linux and macOS",
+                "Jak u siebie w Linuksie i macOS",
+            ),
+            body: (
+                "The icon by the clock, the small panel, notifications and starting with the system now work there too.",
+                "Ikona przy zegarze, mały panel, powiadomienia i start z systemem działają teraz także tam.",
+            ),
+            stop: if cfg!(windows) {
+                None
+            } else {
+                Some(Stop::Tray)
+            },
+        }],
+        fixes: &[(
+            "On Linux and macOS an update takes over from the old version that is still running.",
+            "W Linuksie i macOS nowa wersja zastępuje starą, która jeszcze działa.",
+        )],
+    },
     News {
         version: "0.5.0",
         items: &[
@@ -410,7 +432,7 @@ impl App {
     }
     fn begin(&mut self, mut steps: Vec<Step>) {
         steps.retain(|s| match s.stop {
-            Stop::Tray => cfg!(windows) && (self.tray || self.demo),
+            Stop::Tray => self.tray || self.demo,
             Stop::Usb4 => self.subject(s.stop).is_some(),
             _ => true,
         });
@@ -493,7 +515,9 @@ impl App {
             Stop::Map | Stop::Usb4 => self.map.mark,
             Stop::Assistant => self.inspector_rect(r),
             Stop::Tools => self.map_panes(r).first().copied(),
-            Stop::Tray => Some(rect(r.right() - 52., 12., 44., 40.)),
+            // Only on Windows the button is part of the window.
+            Stop::Tray if cfg!(any(windows, test)) => Some(rect(r.right() - 52., 12., 44., 40.)),
+            Stop::Tray => None,
             _ => tab(self.page),
         };
         let target = target.map(|t| t.expand(5.).intersect(r.shrink(5.)));
@@ -504,11 +528,19 @@ impl App {
             l.t(step.body.0, step.body.1),
         );
         let body = match step.stop {
-            Stop::Tray if !self.settings.hotkey.is_empty() => format!(
-                "{body} {} Win + Shift + {}.",
-                l.t("Or press", "Albo naciśnij"),
-                self.settings.hotkey
-            ),
+            Stop::Tray if !platform::panels() && !self.demo => l
+                .t(
+                    "Click the USBscape icon there for a list of your devices.",
+                    "Kliknij tam ikonę USBscape, a zobaczysz listę urządzeń.",
+                )
+                .into(),
+            Stop::Tray if cfg!(any(windows, test)) && !self.settings.hotkey.is_empty() => {
+                format!(
+                    "{body} {} Win + Shift + {}.",
+                    l.t("Or press", "Albo naciśnij"),
+                    self.settings.hotkey
+                )
+            }
             _ => body.into(),
         };
         let wide = 390_f32.min(r.width() - 40.);
@@ -720,9 +752,13 @@ mod tests {
     }
     #[test]
     fn the_changelog_knows_every_version() {
-        let log = include_str!("../../CHANGELOG.md");
-        for v in NEWS.iter().map(|n| n.version).chain([VERSION]) {
-            assert!(log.contains(&format!("\n## {v}\n")), "{v}");
+        for log in [
+            include_str!("../../CHANGELOG.md"),
+            include_str!("../../CHANGELOG.pl.md"),
+        ] {
+            for v in NEWS.iter().map(|n| n.version).chain([VERSION]) {
+                assert!(log.contains(&format!("\n## {v} (20")), "{v}");
+            }
         }
     }
     #[test]

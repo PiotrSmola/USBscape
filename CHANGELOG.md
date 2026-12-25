@@ -1,8 +1,24 @@
 # Changelog
 
-Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. Every package that leaves this repository gets a number of its own, so two different builds never share one.
+Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. In Polish: [CHANGELOG.pl.md](CHANGELOG.pl.md). Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
-## 0.5.0
+## 0.6.0 (2026-12-25)
+
+**New**
+
+- Linux: an icon in the system tray with a badge when something is too slow. A click opens the small panel, made of real glass that bends the desktop behind it. The menu lists every device. On Wayland, where programs may not place their windows, the menu and the full map take the place of the panel.
+- Linux: notifications in the look of the desktop, with a button that leads to the device or its test.
+- macOS: an icon in the menu bar with the small panel under it, and notifications. The program is in the Dock only while its window is open.
+- Linux and macOS: start with the system, without a window.
+- Linux and macOS: starting the program again brings the running copy to the front. After an update the old copy makes room for the new one.
+- Linux: light or dark follows the desktop, and so does the wish for fewer animations.
+
+**Changed**
+
+- Linux: the window uses the graphics card that draws the desktop, not the fastest one in the computer.
+- Linux and macOS: memory goes back to the system half a minute after the last window closes.
+
+## 0.5.0 (2026-12-25)
 
 **New**
 
@@ -20,7 +36,7 @@ Version numbers follow [Semantic Versioning](https://semver.org). While the firs
 
 - On Linux and macOS a disk without an opened volume is known as a disk.
 
-## 0.4.0
+## 0.4.0 (2026-12-24)
 
 **New**
 
@@ -38,13 +54,13 @@ Version numbers follow [Semantic Versioning](https://semver.org). While the firs
 - A video under the glass costs one picture for each change of the desktop instead of two.
 - Microphones are a kind of their own and are not shown as headphones.
 
-## 0.3.3
+## 0.3.3 (2026-12-24)
 
 **Fixed**
 
 - With the glass set to automatic, 0.3.2 could turn it frosted on screens faster than 90 Hz. The program counted its own waiting for the screen as slow drawing.
 
-## 0.3.2
+## 0.3.2 (2026-12-24)
 
 **Fixed**
 
@@ -53,13 +69,13 @@ Version numbers follow [Semantic Versioning](https://semver.org). While the firs
 - Screens faster than 90 Hz no longer make every movement cost two to four times as much. The desktop under the glass is copied less often.
 - The shadow of the tray panel no longer ends in a straight line.
 
-## 0.3.1
+## 0.3.1 (2026-12-24)
 
 **Fixed**
 
 - The tray panel opens at once. Its window, shaders and pictures now wait ready in the background instead of being made anew on every click, and the animation starts with the first visible picture. The price is memory: the program keeps its graphics device while it is in the tray.
 
-## 0.3.0
+## 0.3.0 (2026-12-24)
 
 **New**
 
@@ -70,7 +86,7 @@ Version numbers follow [Semantic Versioning](https://semver.org). While the firs
 
 - The window can be moved, resized, minimised and closed while a question is open.
 
-## 0.2.0
+## 0.2.0 (2026-12-23)
 
 **New**
 
@@ -88,6 +104,6 @@ Version numbers follow [Semantic Versioning](https://semver.org). While the firs
 - A hub counts as slow only when a device on it needs more.
 - A port named USB-C by its owner is drawn as USB-C.
 
-## 0.1.0
+## 0.1.0 (2026-12-22)
 
 The first builds for testing.

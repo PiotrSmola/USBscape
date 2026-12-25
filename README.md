@@ -50,10 +50,10 @@ It is a small native program in English and Polish. No account, no telemetry, no
 
 **Always at hand**
 
-- **Tray panel** one click away, or with <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd>, and a notification when something connects too slowly.
+- **Tray panel** one click away, on Windows also with <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd>, and a notification when something connects too slowly.
 - **History** of every connect, disconnect and speed change, with a warning about a device that keeps dropping out.
 - **Your own names** for ports, laid out as on your computer.
-- **Real glass** on Windows: the desktop shines through the panes and bends at their edges. You choose how clear they are, down to solid.
+- **Real glass**: the desktop shines through the panes and bends at their edges. You choose how clear they are, down to solid.
 
 <p align="center">
   <img src="docs/images/tray-panel.webp" width="400" alt="Tray panel with a list of devices and the last speed test, light">
@@ -155,11 +155,16 @@ All pictures show sample data, drawn by the program itself over a plain wallpape
 | From a device to the system's own tool | Device Manager | its folder in `/sys` | System Information |
 | Free ports on the map | ✓ | ✓ | – |
 | Thunderbolt and USB4 | Windows 11 | ✓ | ✓ |
-| Tray panel, notifications, start with the system | ✓ | – | – |
-| Desktop visible through the glass | Windows 10 2004+ | – | – |
+| Icon in the tray, notifications, start with the system | ✓ | ✓ | ✓ |
+| Small panel at the icon | ✓ | X11, on Wayland a menu | ✓ |
+| Desktop visible through the glass | Windows 10 2004+ | the panel, on X11 | – |
 | Raw read of a disk | ✓ | – | – |
 
-The dashes in the lower half are on the list for the coming versions.
+The dashes in the lower half are on the list for the coming versions. The macOS part of 0.6.0 has been built and checked by the compiler, but nobody has seen it run on a Mac yet.
+
+<p align="center">
+  <img src="docs/images/linux.webp" width="760" alt="The panel on an Xfce desktop. It hangs from the tray icon and the wallpaper shines through it">
+</p>
 
 ## Light on your computer
 
@@ -167,16 +172,17 @@ A program that watches USB ports must not be the reason why a computer is slow.
 
 | Situation | Processor | Memory in use |
 | --- | ---: | ---: |
-| Waiting in the tray, panel ready to open | 0% | about 125 MB |
+| Waiting in the tray, panel ready to open (Windows) | 0% | about 125 MB |
+| Waiting in the tray (Linux) | 0% | 17 MB |
 | Map open, nothing moving | 0%, or 1.3% of one core while the desktop shines through | 73–106 MB |
 | One new picture of the map | less than 1 ms, the rest is up to the graphics card | |
 
 - **It draws only what changed.** Moving the mouse costs next to nothing until it reaches something that reacts, even with a gaming mouse that sends 8000 reports a second.
-- **It opens at once.** The panel is on the screen a few milliseconds after a click on the tray icon.
+- **It opens at once.** On Windows the panel is on the screen a few milliseconds after a click on the tray icon. On Linux it is made anew, which took a quarter of a second without a graphics card.
 - **It stays calm on fast screens.** A screen with 240 Hz still gets about 60 pictures a second while something moves.
 - **On battery** the glass gets simpler by itself. On an old computer turn it off in Settings.
 
-Measured on a virtual machine without a graphics card, with version 0.4.0 or the last one that changed the number. How, and what it does not say: [full report (PL)](docs/zuzycie-zasobow.md).
+Measured on a virtual machine without a graphics card, with version 0.6.0 or the last one that changed the number. How, and what it does not say: [full report (PL)](docs/zuzycie-zasobow.md).
 
 ## Privacy
 
@@ -202,6 +208,9 @@ A fast socket is two ports for the system, and some boards do not say which belo
 **Does passing the fake drive check mean that the drive is fine?**
 It means that the free space it filled holds what was written. A drive with old files on it was checked only in part.
 
+**There is no icon in the tray on GNOME.**
+GNOME shows such icons only with the AppIndicator extension. Ubuntu comes with it, on other systems install it from [extensions.gnome.org](https://extensions.gnome.org/extension/615/appindicator-support/). Without it the program ends when you close its window.
+
 **A window that I share or record does not show USBscape.**
 While the glass is see-through, Windows leaves the window out of recordings, or it would see itself. Set **Transparency** to 0 in Settings. Print Screen and <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> work always.
 
@@ -219,9 +228,10 @@ Rust 2024 with [egui](https://github.com/emilk/egui) and [wgpu](https://github.c
 
 ### How it is tested
 
-- **99 automatic tests.** Those of the interface find controls by the names that screen readers get and click them, in both languages.
+- **103 automatic tests.** Those of the interface find controls by the names that screen readers get and click them, in both languages.
 - **A click-through on Windows.** A script uses the finished program like a person, takes pictures, and installs, updates and removes it.
-- **Not yet:** a systematic check with real USB devices, the macOS installer, a Thunderbolt or USB4 dock, and display scaling of 125–200%. If you have any of these, [your report](CONTRIBUTING.md#report-a-problem) is worth a lot.
+- **A small Xfce desktop on Linux**, where the tray icon, its panel and menu, notifications and updates are tried with real clicks.
+- **Not yet:** a systematic check with real USB devices, anything that only a Mac can show, such as the icon in its menu bar and the installer, a Thunderbolt or USB4 dock, and display scaling of 125–200%. If you have any of these, [your report](CONTRIBUTING.md#report-a-problem) is worth a lot.
 
 ## Contribute
 

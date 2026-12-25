@@ -16,9 +16,11 @@ Pierwsze kroki
 3. Otwórz „Testy”, żeby zmierzyć nośnik lub kabel albo wypróbować mysz,
    klawiaturę, mikrofon czy słuchawki.
 
-W Windows program po zamknięciu okna zostaje przy zegarze. Kliknij tam
-jego ikonę, a otworzy się mały panel z urządzeniami. Żeby zakończyć
-program, kliknij ikonę prawym przyciskiem i wybierz „Zakończ”.
+Po zamknięciu okna program zostaje przy zegarze, a na Macu na pasku menu.
+Kliknij tam jego ikonę, a otworzy się mały panel z urządzeniami. Żeby
+zakończyć program, kliknij ikonę prawym przyciskiem i wybierz „Zakończ”.
+GNOME pokazuje ikonę tylko z rozszerzeniem AppIndicator, które Ubuntu
+już ma.
 
 
 Warto wiedzieć
@@ -52,7 +54,8 @@ Windows:           Ustawienia, Aplikacje, USBscape, Odinstaluj
 Debian, Ubuntu:    sudo apt remove usbscape
 Fedora:            sudo dnf remove usbscape
 Inny Linux:        ./uninstall.sh w folderze z programem
-macOS:             przenieś USBscape z Aplikacji do Kosza
+macOS:             wyłącz „Uruchamiaj z systemem” w ustawieniach
+                   i przenieś USBscape z Aplikacji do Kosza
 
 Ustawienia i historia zostają w tym folderze, dopóki go nie skasujesz:
 

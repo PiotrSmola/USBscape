@@ -170,13 +170,44 @@ fn listen(reports: bool) -> DeviceEvents {
 /// How many pictures a second the fastest screen shows.
 #[cfg(unix)]
 pub mod screen {
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering::Relaxed},
+    };
     static HERTZ: AtomicU32 = AtomicU32::new(0);
 
+    /// Position and size in pixels, and how many of them make a point.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[derive(Clone, Copy)]
+    pub struct Screen {
+        pub at: [i32; 2],
+        pub size: [i32; 2],
+        pub scale: f32,
+    }
+    static ALL: Mutex<Vec<Screen>> = Mutex::new(Vec::new());
+
     pub fn look(on: &super::ActiveEventLoop) {
-        let all = on.available_monitors();
-        let fast = all.filter_map(|m| m.refresh_rate_millihertz()).max();
-        HERTZ.store(fast.unwrap_or(0) / 1000, Relaxed)
+        let all: Vec<_> = on.available_monitors().collect();
+        let fast = all.iter().filter_map(|m| m.refresh_rate_millihertz()).max();
+        HERTZ.store(fast.unwrap_or(0) / 1000, Relaxed);
+        let main = on.primary_monitor();
+        let mut found: Vec<_> = all.iter().map(|m| (main.as_ref() != Some(m), m)).collect();
+        found.sort_by_key(|(other, _)| *other);
+        if let Ok(mut all) = ALL.lock() {
+            *all = found
+                .into_iter()
+                .map(|(_, m)| Screen {
+                    at: m.position().into(),
+                    size: [m.size().width as _, m.size().height as _],
+                    scale: m.scale_factor() as _,
+                })
+                .collect()
+        }
+    }
+    /// The main one first.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn all() -> Vec<Screen> {
+        ALL.lock().map(|a| a.clone()).unwrap_or_default()
     }
     pub fn hertz() -> Option<u32> {
         Some(HERTZ.load(Relaxed)).filter(|h| *h > 1)
@@ -199,18 +230,109 @@ impl log::Log for Reason {
     }
     fn flush(&self) {}
 }
-pub fn events() -> Result<EventLoop<UserEvent>, String> {
+pub type Events = EventLoop<UserEvent>;
+/// Waiting without a window, on the event loop of the system. A click on the
+/// icon in the menu bar of a Mac arrives only there, and Wayland expects every
+/// program to keep listening.
+#[cfg(unix)]
+pub mod idle {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
+    };
+    use winit::event_loop::EventLoopProxy;
+
+    pub static PROXY: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
+    static ASLEEP: AtomicBool = AtomicBool::new(false);
+
+    struct Idle<'a, T> {
+        inbox: &'a Receiver<T>,
+        end: Option<Instant>,
+        got: Option<Result<T, RecvTimeoutError>>,
+    }
+    impl<T> ApplicationHandler<UserEvent> for Idle<'_, T> {
+        fn resumed(&mut self, _: &ActiveEventLoop) {
+            crate::platform::settle(None)
+        }
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        fn about_to_wait(&mut self, on: &ActiveEventLoop) {
+            // The loop can come around once more before it ends.
+            if self.got.is_some() {
+                return;
+            }
+            let got = match self.inbox.try_recv() {
+                Ok(m) => Ok(m),
+                Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+                Err(TryRecvError::Empty) => match self.end {
+                    Some(t) if t <= Instant::now() => Err(RecvTimeoutError::Timeout),
+                    Some(t) => return on.set_control_flow(ControlFlow::WaitUntil(t)),
+                    None => return on.set_control_flow(ControlFlow::Wait),
+                },
+            };
+            screen::look(on);
+            self.got = Some(got);
+            on.exit()
+        }
+    }
+    pub fn wait<T>(
+        events: &mut Events,
+        inbox: &Receiver<T>,
+        limit: Option<Duration>,
+    ) -> Result<T, RecvTimeoutError> {
+        let mut idle = Idle {
+            inbox,
+            end: limit.and_then(|d| Instant::now().checked_add(d)),
+            got: None,
+        };
+        ASLEEP.store(true, SeqCst);
+        let done = events.run_app_on_demand(&mut idle);
+        ASLEEP.store(false, SeqCst);
+        // Without an answer the connection to the screen is gone.
+        idle.got
+            .filter(|_| done.is_ok())
+            .unwrap_or(Err(RecvTimeoutError::Disconnected))
+    }
+    /// A message is waiting.
+    pub fn wake() {
+        if ASLEEP.load(SeqCst)
+            && let Ok(proxy) = PROXY.lock()
+            && let Some(p) = proxy.as_ref()
+        {
+            // Any event will do. Eframe ignores this one if it comes too late.
+            let _ = p.send_event(UserEvent::RequestRepaint {
+                viewport_id: egui::ViewportId::ROOT,
+                when: Instant::now(),
+                cumulative_pass_nr: 0,
+            });
+        }
+    }
+}
+pub fn events() -> Result<Events, String> {
     if log::set_logger(&REASON).is_ok() {
         log::set_max_level(log::LevelFilter::Error)
     }
-    let events = EventLoop::with_user_event().build();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut builder = EventLoop::with_user_event();
+    #[cfg(target_os = "macos")]
+    if crate::arg("--background") {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder
+            .with_activation_policy(ActivationPolicy::Accessory)
+            .with_activate_ignoring_other_apps(false);
+    }
+    let events = builder.build();
     let events = events.map_err(|e| e.to_string())?;
     events.listen_device_events(listen(false));
+    #[cfg(unix)]
+    if let Ok(mut p) = idle::PROXY.lock() {
+        *p = Some(events.create_proxy())
+    }
     Ok(events)
 }
 /// Show one window until it closes.
 pub fn show<'a>(
-    events: &mut EventLoop<UserEvent>,
+    events: &mut Events,
     options: NativeOptions,
     create: AppCreator<'a>,
     needs: Rc<RefCell<Needs>>,

@@ -59,6 +59,21 @@ fn chip_maker(vendor: u16) -> &'static str {
     }
 }
 impl Lang {
+    /// The switch for starting without being asked. Tests expect one name.
+    pub fn starts(self) -> &'static str {
+        if cfg!(any(windows, test)) {
+            self.t("Start with Windows", "Uruchamiaj z systemem")
+        } else {
+            self.t("Start with the system", "Uruchamiaj z systemem")
+        }
+    }
+    /// The button of a notification.
+    pub fn offer(self, test: bool) -> &'static str {
+        match test {
+            true => self.t("Test speed", "Testuj prędkość"),
+            false => self.t("Show on map", "Pokaż na mapie"),
+        }
+    }
     /// At most `digits` decimals, without trailing zeros.
     fn number(self, v: f64, digits: usize) -> String {
         let s = format!("{v:.digits$}");

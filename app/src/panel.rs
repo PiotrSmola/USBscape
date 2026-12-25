@@ -10,7 +10,7 @@ impl App {
         if !self.desktop(ui, r) {
             if self.demo {
                 waves(p, r)
-            } else {
+            } else if !self.floats() {
                 p.rect_filled(r, 0, self.pal.paper);
             }
         }
@@ -19,6 +19,7 @@ impl App {
             pane: r.shrink(24.),
             icon: None,
             corner: None,
+            scale: 1.,
             behind: None,
         })
     }
@@ -230,7 +231,7 @@ impl App {
         let right = Rect::from_min_max(pos2(left.right() + 32., y), pos2(r.right(), foot - 34.));
         self.panel_device(ui, right);
         if self.tray || self.demo {
-            let s = l.t("Start with Windows", "Uruchamiaj z systemem");
+            let s = l.starts();
             toggle(
                 ui,
                 pos2(r.left(), foot),
@@ -469,19 +470,11 @@ impl App {
         if icon_button(ui, Icon::Close, close, l.t("Close", "Zamknij"), false, pal).clicked() {
             self.want = None
         }
-        let name = match test {
-            true => l.t("Test speed", "Testuj prędkość"),
-            false => l.t("Show on map", "Pokaż na mapie"),
-        };
+        let name = l.offer(test);
         let w = galley(&p, name, 13.5, true, pal.ink, 300.).size().x + 32.;
         let go = rect(r.left(), r.bottom() - 34., w, 34.);
         if primary(ui, "toast-go", go, name, pal) {
-            if test {
-                self.open_test(&key)
-            } else {
-                self.select(&key);
-                self.act(Action::Map)
-            }
+            self.answer(&key, test)
         }
         let at = pos2(go.right() + 18., go.center().y);
         if link(ui, "toast-no", at, l.t("Ignore", "Ignoruj"), pal.ink).clicked() {
