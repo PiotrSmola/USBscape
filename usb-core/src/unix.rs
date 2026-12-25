@@ -17,6 +17,8 @@ struct Block {
     /// The USB device it belongs to.
     owner: String,
     disk: String,
+    /// The number by which `health` finds it.
+    number: Option<u32>,
     mounts: Vec<Volume>,
     /// Partitions that are not mounted.
     parts: Vec<Partition>,
@@ -95,7 +97,7 @@ fn info(d: &DeviceInfo, blocks: &[Block]) -> Device {
         .iter()
         .filter(|b| !owner.is_empty() && b.owner == owner)
     {
-        id.disks.extend(b.mounts.iter().map(|m| m.disk));
+        id.disks.extend(b.number);
         id.volumes.extend(b.mounts.iter().cloned());
         id.parts.extend(b.parts.iter().cloned());
         id.empty.extend(b.empty.then(|| b.disk.clone()));
@@ -208,7 +210,7 @@ pub fn capture() -> Capture {
     let cards = blocks.into_iter().filter_map(|b| {
         let slot = b.card?;
         Some(sd::Slot {
-            disks: b.mounts.iter().map(|m| m.disk).collect(),
+            disks: b.number.into_iter().collect(),
             volumes: b.mounts,
             parts: b.parts,
             ..slot
@@ -233,6 +235,10 @@ pub fn details(port: &Port) -> Result<Details, u32> {
         .as_ref()
         .and_then(|d| d.id.facts.clone())
         .ok_or(1)
+}
+/// What a disk tells about its condition. Asking needs an administrator.
+pub fn health(disk: u32, vid: u16, pid: u16) -> Result<Health, Cause> {
+    os::health(disk, vid, pid)
 }
 /// Free and total bytes.
 pub fn free_space(drive: &str) -> Option<[u64; 2]> {

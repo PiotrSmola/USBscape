@@ -2,6 +2,24 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
+## 0.5.0
+
+**New**
+
+- The condition of a disk (SMART): a verdict in one sentence, life left, temperature, hours of work, data written, and every attribute with its limits. For SATA disks in cases and for NVMe disks behind chips from ASMedia, JMicron and Realtek. The system asks for an administrator's consent, and nothing on the disk changes. Open it in Tests → Health, or from a disk on the map. In a terminal: `usbscape-cli health`.
+- Memory cards. A card in the slot of the computer appears on the map, a card put into a reader is noticed, its kind, speed class and date of making are shown where the system knows them, and it can be ejected without its reader.
+- More kinds of devices, each with a name and a 3D model of its own: sound cards, speakers, music instruments, Wi-Fi, capture cards, scanners, graphics tablets, displays, security keys, lights and fans, card readers and cards.
+- In a wide window controllers stand side by side, so the map is larger.
+
+**Changed**
+
+- The pictures of devices take a sixth of the space they did.
+- Speakers and sound cards have a test button too, and the test is called Sound.
+
+**Fixed**
+
+- On Linux and macOS a disk without an opened volume is known as a disk.
+
 ## 0.4.0
 
 **New**

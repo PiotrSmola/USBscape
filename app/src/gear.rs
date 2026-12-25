@@ -51,8 +51,11 @@ impl Test {
                 l.t("test recording and noise", "nagranie próbne i szum"),
             ],
             Self::Sound => [
-                l.t("Headphones", "Słuchawki"),
-                l.t("tones from 20 Hz to 20 kHz", "tony od 20 Hz do 20 kHz"),
+                l.t("Sound", "Dźwięk"),
+                l.t(
+                    "headphones, speakers, 20 Hz to 20 kHz",
+                    "słuchawki, głośniki, 20 Hz do 20 kHz",
+                ),
             ],
         }
     }
@@ -265,7 +268,7 @@ fn fact(p: &Painter, at: Pos2, value: &str, name: &str, c: Color32, pal: Palette
     text(p, at + vec2(0., 13.), value, 25., true, c);
     text(p, at + vec2(0., 37.), name, 12., false, pal.sub);
 }
-fn facts(p: &Painter, r: Rect, y: f32, all: &[(String, &str, Color32)], pal: Palette) -> f32 {
+pub fn facts(p: &Painter, r: Rect, y: f32, all: &[(String, &str, Color32)], pal: Palette) -> f32 {
     let w = r.width() / all.len().max(1) as f32;
     for (i, (value, name, c)) in all.iter().enumerate() {
         fact(p, pos2(r.left() + w * i as f32, y), value, name, *c, pal)
@@ -275,7 +278,7 @@ fn facts(p: &Painter, r: Rect, y: f32, all: &[(String, &str, Color32)], pal: Pal
 fn millis(d: Duration) -> String {
     format!("{} ms", d.as_millis())
 }
-fn say(word: &str, why: impl Into<String>) -> Verdict {
+pub fn say(word: &str, why: impl Into<String>) -> Verdict {
     Verdict {
         word: word.into(),
         line: String::new(),

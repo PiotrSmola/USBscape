@@ -193,6 +193,14 @@ impl App {
             for (k, v) in &rows {
                 y = row(&p, r, y, k, v, pal);
             }
+            if let Some((s, c)) = self.health_note(port) {
+                let name = l.t("Condition of the disk", "Stan dysku");
+                text(&p, pos2(r.left(), y + 14.), name, 13.5, false, pal.sub);
+                if link_right(ui, "health", pos2(r.right(), y + 14.), &s, c).clicked() {
+                    self.open_health(&port.key)
+                }
+                y += 28.;
+            }
             let last = self.history.iter().find(|t| t.device == d.key());
             if let Some(t) = last {
                 y = self.last_test(&p, r, y + 8., t);

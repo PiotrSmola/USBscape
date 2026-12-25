@@ -6,7 +6,11 @@ pub use ffi::*;
 #[cfg(windows)]
 mod raw;
 #[cfg(windows)]
+mod rights;
+#[cfg(windows)]
 pub use raw::Listener;
+#[cfg(windows)]
+pub use rights::{answer, elevated};
 
 #[cfg(unix)]
 mod desktop {
@@ -18,6 +22,7 @@ mod desktop {
         sync::mpsc::{Receiver, RecvTimeoutError},
         time::Duration,
     };
+    use usb_core::Cause;
 
     pub type Gpu = ();
     pub fn prepare() {}
@@ -121,6 +126,35 @@ mod desktop {
             open(path.as_os_str())
         } else {
             manager()
+        }
+    }
+    /// Called by the second copy, see `elevated`.
+    pub fn answer(what: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        std::io::stdout().write_all(what)
+    }
+    /// The system asks for a password, then a second copy of this program reads
+    /// one disk as an administrator.
+    pub fn elevated(what: &str) -> Result<Vec<u8>, Cause> {
+        let system = |e: std::io::Error| Cause::System(e.to_string());
+        let exe = std::env::current_exe().map_err(system)?;
+        let run = Command::new("pkexec")
+            .arg(exe)
+            .args(["--health", what])
+            .output();
+        let out = match run {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Cause::System("pkexec".into()));
+            }
+            other => other.map_err(system)?,
+        };
+        match out.status.code() {
+            Some(0) => Ok(out.stdout),
+            // Closed by the person, or a wrong password.
+            Some(126 | 127) => Err(Cause::Refused),
+            _ => Err(Cause::System(
+                String::from_utf8_lossy(&out.stderr).trim().into(),
+            )),
         }
     }
     pub fn double_click() -> Duration {

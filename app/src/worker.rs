@@ -26,6 +26,8 @@ pub enum Msg {
     Ejected(Eject),
     /// And the programs that hold it.
     Busy(Eject, Vec<String>),
+    /// What a disk says about itself, by the key of the disk.
+    Health(String, Box<health::Answer>),
     Error(String),
     #[cfg_attr(unix, allow(dead_code))]
     Do(Action),

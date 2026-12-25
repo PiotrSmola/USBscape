@@ -1,9 +1,15 @@
 use super::*;
 use serde_json::Value;
+use smart::{Data, Line, Reply};
 use std::{
-    fs,
-    os::unix::fs::MetadataExt,
+    ffi::c_void,
+    fs::{self, File},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
+    ptr::null_mut,
 };
 
 fn read(p: &Path, key: &str) -> String {
@@ -302,6 +308,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         let mut b = Block {
             owner: usb.unwrap_or(Path::new("")).to_string_lossy().into(),
             disk: attr(disk, "path").into(),
+            number: fs::metadata(attr(disk, "path")).ok().map(|m| m.rdev() as _),
             empty: size == 0,
             card,
             ..Default::default()
@@ -395,6 +402,103 @@ pub(super) fn eject(b: &Block, card: bool) -> io::Result<()> {
     } else {
         Err(io::Error::other("udisksctl power-off"))
     }
+}
+/// `sg_io_hdr` of the kernel.
+#[repr(C)]
+struct Request {
+    interface: i32,
+    direction: i32,
+    command_len: u8,
+    sense_max: u8,
+    parts: u16,
+    len: u32,
+    data: *mut c_void,
+    command: *const u8,
+    sense: *mut u8,
+    timeout: u32,
+    flags: u32,
+    id: i32,
+    user: *mut c_void,
+    status: u8,
+    masked: u8,
+    message: u8,
+    sense_len: u8,
+    host: u16,
+    driver: u16,
+    left: i32,
+    duration: u32,
+    info: u32,
+}
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Request>() == 88);
+impl Line for File {
+    fn send(&mut self, command: &[u8], data: Data) -> Result<Reply, Cause> {
+        const SG_IO: u64 = 0x2285;
+        let (direction, data, len) = match data {
+            Data::None => (-1, null_mut(), 0),
+            Data::Out(b) => (-2, b.as_ptr().cast_mut().cast(), b.len()),
+            Data::In(b) => (-3, b.as_mut_ptr().cast(), b.len()),
+        };
+        let mut sense = [0; 32];
+        let mut r = Request {
+            interface: i32::from(b'S'),
+            direction,
+            command_len: command.len() as _,
+            sense_max: sense.len() as _,
+            parts: 0,
+            len: len as _,
+            data,
+            command: command.as_ptr(),
+            sense: sense.as_mut_ptr(),
+            timeout: 12_000,
+            flags: 0,
+            id: 0,
+            user: null_mut(),
+            status: 0,
+            masked: 0,
+            message: 0,
+            sense_len: 0,
+            host: 0,
+            driver: 0,
+            left: 0,
+            duration: 0,
+            info: 0,
+        };
+        // SAFETY: Every pointer outlives the call, which returns when the
+        // command is done. The kernel only reads what goes out.
+        if unsafe { libc::ioctl(self.as_raw_fd(), SG_IO as _, &mut r) } != 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::EPERM | libc::EACCES) => Err(Cause::Rights),
+                Some(libc::ENODEV | libc::ENXIO) => Err(Cause::Gone),
+                _ => Ok(Reply::default()),
+            };
+        }
+        Ok(Reply {
+            // The driver marks an answer that comes with sense data.
+            good: r.status == 0 && r.host == 0 && r.driver & 0xf7 == 0,
+            sense: sense[..usize::from(r.sense_len).min(32)].into(),
+        })
+    }
+}
+pub(super) fn health(disk: u32, vid: u16, pid: u16) -> Result<Health, Cause> {
+    let d = u64::from(disk);
+    let path = format!("/sys/dev/block/{}:{}", libc::major(d), libc::minor(d));
+    let path = fs::canonicalize(path).map_err(|_| Cause::Gone)?;
+    if read(&path, "removable") == "1" {
+        return Err(Cause::Stick);
+    }
+    let name = path.file_name().unwrap_or_default();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(Path::new("/dev").join(name));
+    let mut file = file.map_err(|e| match e.kind() {
+        io::ErrorKind::PermissionDenied => Cause::Rights,
+        io::ErrorKind::NotFound => Cause::Gone,
+        _ => Cause::System(e.to_string()),
+    })?;
+    smart::read(&mut file, vid, pid)
 }
 #[cfg(test)]
 mod tests {

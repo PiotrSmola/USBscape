@@ -7,6 +7,7 @@ mod demo;
 mod export;
 mod gear;
 mod glass;
+mod health;
 mod history;
 mod icons;
 mod input;
@@ -161,6 +162,7 @@ struct Consent {
 enum Mode {
     #[default]
     Drive,
+    Health,
     Cable,
     Gear,
 }
@@ -231,6 +233,7 @@ struct App {
     case: bool,
     bench: Bench,
     cable: cable::State,
+    health: health::State,
     gear: gear::State,
     /// The list of ports to join with the chosen one is open.
     joining: bool,
@@ -315,6 +318,7 @@ impl App {
             case: false,
             bench: Bench::default(),
             cable: cable::State::default(),
+            health: health::State::default(),
             gear: gear::State::default(),
             joining: false,
             req,
@@ -757,6 +761,7 @@ impl App {
                 }
                 let _ = self.req.send(Request::Refresh);
             }
+            Msg::Health(key, answer) => self.health_arrived(key, *answer),
             Msg::Ejected(Eject { name, card, .. }) => self.say(match (l.0, card) {
                 (true, true) => format!("{name}: możesz wyjąć kartę."),
                 (true, false) => format!("{name}: możesz odłączyć."),
@@ -1369,6 +1374,9 @@ fn self_test() -> Result<(), Box<dyn std::error::Error>> {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform::prepare();
+    if let Some(what) = value("--health") {
+        return health::helper(&what.to_string_lossy());
+    }
     if arg("--self-test") {
         return self_test();
     }

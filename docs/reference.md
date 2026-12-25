@@ -18,6 +18,26 @@ Quick and Standard prefill the file, discard a read warm-up and report the media
 
 Windows uses overlapped unbuffered I/O, write-through and an IO completion port. Linux uses direct, synchronous file I/O. macOS requests uncached, synchronous I/O. The Unix implementations use parallel positioned I/O workers. Filesystems that reject uncached I/O can return an error. Read and write speeds use decimal MB/s. Grades compare sequential speed to a practical link-speed reference, independent of drive model. Test history is keyed by device identity and port. Devices without a stable serial can have separate histories after moving ports.
 
+## Condition of a disk
+
+**Tests → Health** shows what a disk records about itself (SMART). The program only reads. It never turns the record on, starts a self-test or changes a setting.
+
+| Step | How it works |
+| --- | --- |
+| Rights | Systems let only an administrator ask a disk. On Windows a second copy of the program starts after your consent, reads that one disk, answers through a pipe and ends. On Linux `pkexec` does the same. If the program already runs with those rights, there is no question. |
+| SATA disks | ATA commands inside SCSI ones (SAT), first the 12-byte form, then the 16-byte one: IDENTIFY DEVICE, SMART READ DATA, READ THRESHOLDS and RETURN STATUS. |
+| NVMe disks | USB has no common way to reach them, so each maker of chips has its own. Known: ASMedia ASM236x, JMicron JMS581 and JMS583, Realtek RTL9210, RTL9211 and RTL9220, also under the names of the brands that use them. Read are the identity of the controller and the health log. |
+| Sticks and cards | They keep no such record. The program does not send them any of these commands. |
+| macOS | The system does not pass the question on to USB disks. Shown is the yes or no from `diskutil`, for the few disks that have one. |
+
+**Good, needs attention, failing.** A disk is failing when it says so itself, when an early-warning attribute falls to the limit of its maker, when an NVMe disk reports used up spare blocks, read-only mode or lost reliability, or when its planned life is over. It needs attention at 10% of life or less, when it is too hot, when an attribute of age falls to its limit, and, for magnetic disks, with any replaced, pending or unreadable sector. A solid-state disk replaces blocks all its life, so for those only the wear counts. A good result is no promise: disks also die without a warning.
+
+Makers do not agree on what most SATA attributes count. Life left and data written are shown only where the meaning is certain for the maker, every other value as the plain number.
+
+## Memory cards
+
+A reader is recognised by its name or chip, a card in it by a drive without or with a medium. No USB event tells that a card was put in, so every three seconds the program asks whether a medium is inside. It asks only drives of readers, and none when there is no reader. Cards in a slot of the computer that is not a USB device are listed as **Memory cards** while they are inside. Linux tells the kind, speed class and date of such a card, Windows mostly only the size. The link speed of these slots is not reported and stays unknown.
+
 ## Peripheral tests
 
 The tests listen only while the window is in front and stop when you leave them.
@@ -29,7 +49,7 @@ The tests listen only while the window is in front and stop when you leave them.
 | Keys | A key lights up when the system reports it. A key that lights up without being pressed is ghosting, a key that stays dark is blocking. Hold Esc for a second and a half to leave. |
 | Reaction | The time from the picture to the click or key, with the delay of the screen and the device in it. Good for comparing two devices, not for judging one. |
 | Microphone | Up to 8 seconds from the chosen input, kept in memory. The noise is the level of the quietest tenth of the recording, the voice that of the loudest parts. 0 dB is the most the input can hold. |
-| Headphones | A clean sine from 20 Hz to 20 kHz for one or both sides, or a slow sweep. The scale is logarithmic, like hearing. |
+| Sound | For headphones, speakers and sound cards. A clean sine from 20 Hz to 20 kHz for one or both sides, or a slow sweep. The scale is logarithmic, like hearing. |
 
 ## File systems
 
@@ -74,9 +94,12 @@ USBscape.exe --self-test --demo
 ```text
 usbscape-cli tree
 usbscape-cli drives
+usbscape-cli health
 usbscape-cli advice
 usbscape-cli json
 ```
+
+`usbscape-cli health` needs a terminal opened as an administrator on Windows, or `sudo` on Linux.
 
 Use `./usbscape` on Linux or the binary inside `USBscape.app/Contents/MacOS` on macOS. Demo and replay are read-only with respect to devices. Record writes a new timestamped JSON capture to the current directory. Settings can export a ZIP with a capture and log. Captures contain identifiers, paths, volume names and possibly serial numbers. Inspect them before sharing. Nothing is uploaded automatically.
 

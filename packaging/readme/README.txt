@@ -3,7 +3,8 @@ USBscape {version}
 
 USBscape shows what is plugged into your computer, what runs slower than
 it could, and whether the port or the cable is to blame. It also tests
-drives, cables, mice, keyboards, microphones and headphones.
+drives, cables, mice, keyboards, microphones and headphones, and shows
+how your USB disks are doing.
 
 
 First steps
@@ -27,6 +28,9 @@ Good to know
   afterwards. Still, keep a copy of files that matter to you.
 - The fake drive check fills the free space of the drive. It can take
   hours on a large one.
+- To read the condition of a disk (SMART) the system asks for an
+  administrator's consent. Nothing on the disk changes. Sticks and
+  memory cards keep no such record.
 - Test tones can be loud. Start quietly, above all with headphones on.
 - Recordings from the microphone test stay in memory and disappear when
   you leave the test.

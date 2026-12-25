@@ -7,20 +7,24 @@ mod ffi;
 mod kind;
 mod partition;
 mod sd;
+// macOS does not let a program talk to a USB disk like this.
+#[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+mod smart;
 mod thunderbolt;
 #[cfg(unix)]
 mod unix;
 pub use advice::Advice;
 #[cfg(windows)]
 pub use ffi::{
-    capture, details, eject, eject_card, free_space, holders, media, volume_info, watch,
+    capture, details, eject, eject_card, free_space, health, holders, media, volume_info, watch,
 };
 pub use kind::Kind;
 pub use partition::Partition;
 pub use sd::Card;
+pub use smart::{Attribute, Cause, Grade, Health, Reason, Unit, attribute};
 #[cfg(unix)]
 pub use unix::{
-    capture, details, eject, eject_card, free_space, holders, media, volume_info, watch,
+    capture, details, eject, eject_card, free_space, health, holders, media, volume_info, watch,
 };
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]

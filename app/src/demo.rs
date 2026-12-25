@@ -45,8 +45,10 @@ pub fn capture(pl: bool) -> Capture {
     };
     let disk = |name: &str, id, drive: &str, speed, total: u64, free, draw| {
         let mut d = dev(name, id, speed, &[[8, 6, 80]], draw);
+        d.id.disks.push(id.into());
         d.id.volumes.push(Volume {
             drive: drive.into(),
+            disk: id.into(),
             guid: format!("demo-{drive}"),
             fs: "exFAT".into(),
             total,
@@ -150,6 +152,83 @@ pub fn capture(pl: bool) -> Capture {
         ..Default::default()
     }
 }
+/// The stick is number 3, every other disk answers when it may.
+pub fn health(disk: u32, consent: bool) -> health::Answer {
+    std::thread::sleep(Duration::from_millis(if consent { 700 } else { 0 }));
+    match disk {
+        3 => Err(Cause::Stick),
+        _ if !consent => Err(Cause::Rights),
+        _ => Ok(solid()),
+    }
+}
+fn solid() -> Health {
+    let values = [
+        0, 38, 100, 10, 3, 9_412_006, 7_265_625, 81_402_117, 64_880_310, 412, 236, 1_184, 9, 0, 14,
+    ];
+    let row = |(id, raw)| Attribute {
+        id,
+        raw,
+        ..Default::default()
+    };
+    Health {
+        model: "Example NVMe 1TB".into(),
+        serial: "S4DEMO0N1184".into(),
+        firmware: "4B2QEXM7".into(),
+        nvme: true,
+        turns: Some(1),
+        temperature: Some(38),
+        hot: Some(82),
+        hours: Some(1_184),
+        starts: Some(236),
+        written: Some(7_265_625 * 512_000),
+        read: Some(9_412_006 * 512_000),
+        life: Some(97),
+        attributes: (1..).zip(values).map(row).collect(),
+        ..Default::default()
+    }
+}
+/// A magnetic disk that has seen better days.
+#[cfg(test)]
+pub fn worn() -> Health {
+    let rows = [
+        (0x01, 0x2f, 200, 200, 51, 3),
+        (0x03, 0x27, 173, 170, 21, 2_333),
+        (0x04, 0x32, 99, 99, 0, 1_902),
+        (0x05, 0x33, 188, 188, 140, 96),
+        (0x07, 0x2e, 200, 200, 0, 0),
+        (0x09, 0x32, 64, 64, 0, 26_711),
+        (0x0a, 0x32, 100, 100, 0, 0),
+        (0x0c, 0x32, 99, 99, 0, 1_640),
+        (0xc0, 0x32, 200, 200, 0, 71),
+        (0xc1, 0x32, 161, 161, 0, 118_204),
+        (0xc2, 0x22, 104, 91, 0, 0x0034_000d_0027),
+        (0xc4, 0x32, 180, 180, 0, 20),
+        (0xc5, 0x32, 200, 200, 0, 11),
+        (0xc6, 0x30, 200, 200, 0, 2),
+        (0xc7, 0x32, 200, 200, 0, 0),
+        (0xc8, 0x08, 200, 200, 0, 4),
+    ];
+    let row = |&(id, flags, now, worst, limit, raw): &(u8, u16, u8, u8, u8, u64)| Attribute {
+        id,
+        flags,
+        now,
+        worst,
+        limit,
+        raw,
+    };
+    Health {
+        model: "Example 2.5\" HDD 1TB".into(),
+        serial: "WX61DEMO5400".into(),
+        firmware: "01.01A01".into(),
+        turns: Some(5_400),
+        temperature: Some(39),
+        hours: Some(26_711),
+        starts: Some(1_640),
+        failing: Some(false),
+        attributes: rows.iter().map(row).collect(),
+        ..Default::default()
+    }
+}
 /// One device of every kind, for tests of the pictures and words.
 #[cfg(test)]
 pub fn gallery(pl: bool) -> Capture {
@@ -177,6 +256,7 @@ pub fn gallery(pl: bool) -> Capture {
     for ((name, vid, codes), n) in kinds.into_iter().zip(1..) {
         let mut d = like.clone();
         d.id.volumes.clear();
+        d.id.disks.clear();
         (d.id.name, d.id.codes, d.vid) = (name.into(), codes.to_vec(), vid);
         d.id.instance = format!("GALLERY{n}");
         if name.contains("Wireless") {

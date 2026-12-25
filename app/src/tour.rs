@@ -118,7 +118,40 @@ const STEPS: [Step; 7] = [
     ),
 ];
 /// Newest first. Only what someone notices, the rest is in CHANGELOG.md.
-const NEWS: [News; 6] = [
+const NEWS: [News; 7] = [
+    News {
+        version: "0.5.0",
+        items: &[
+            Item {
+                title: ("How your disk is doing", "Jak się ma twój dysk"),
+                body: (
+                    "Temperature, hours of work, wear and bad sectors, read from the disk itself. The system asks for your consent first.",
+                    "Temperatura, godziny pracy, zużycie i uszkodzone sektory, odczytane z samego dysku. System najpierw zapyta o zgodę.",
+                ),
+                stop: Some(Stop::Test),
+            },
+            Item {
+                title: ("Memory cards", "Karty pamięci"),
+                body: (
+                    "A card shows up as soon as you put it in, also in the slot of the computer, and leaves without its reader.",
+                    "Karta pojawia się zaraz po włożeniu, także w czytniku komputera, i wysuwa się bez odłączania czytnika.",
+                ),
+                stop: None,
+            },
+            Item {
+                title: ("More kinds of devices", "Więcej rodzajów urządzeń"),
+                body: (
+                    "Sound cards, speakers, Wi-Fi, capture cards, tablets, scanners, security keys and others have their own pictures.",
+                    "Karty dźwiękowe, głośniki, Wi-Fi, grabbery, tablety, skanery, klucze bezpieczeństwa i inne mają własne modele.",
+                ),
+                stop: Some(Stop::Map),
+            },
+        ],
+        fixes: &[(
+            "In a wide window controllers stand side by side, so everything on the map is larger.",
+            "W szerokim oknie kontrolery stoją obok siebie, więc wszystko na mapie jest większe.",
+        )],
+    },
     News {
         version: "0.4.0",
         items: &[
@@ -674,7 +707,7 @@ mod tests {
     #[test]
     fn an_update_tells_only_what_is_new() {
         assert_eq!(since("0.2.0").map(|n| n.version).last(), Some("0.3.0"));
-        assert_eq!(since("0.1.0").count(), 6);
+        assert_eq!(since("0.1.0").count(), NEWS.len());
         assert_eq!(since("0.3.0").map(|n| n.version).last(), Some("0.3.1"));
         assert_eq!(since(VERSION).count(), 0);
         assert_eq!(since("0.10.0").count(), 0);

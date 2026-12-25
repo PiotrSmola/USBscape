@@ -6,6 +6,20 @@ Pomiar z 22 grudnia 2026, Windows na GitHub Actions, wersja release. „Przed”
 
 **Od wersji 0.3.1 zasobnik wygląda inaczej:** panel czeka gotowy w tle, żeby otwierał się od razu. Procesor dalej stoi na 0%, ale karta graficzna i jej pamięć nie są już zwalniane. Poniższe 2–12 MB w zasobniku dotyczą starszych wersji. Teraz będzie to ok. 125 MB, tyle pokazał Menedżer zadań tuż po zamknięciu panelu na komputerze z Windows 11.
 
+**Wersja 0.5.0 nie kosztuje więcej niż 0.4.0**, mimo stanu dysków, kart pamięci i nowych modeli urządzeń. Ten sam pomiar co niżej, średnia z dwóch prób:
+
+| Sytuacja (Linux, bez karty graficznej) | 0.4.0 | 0.5.0 |
+| --- | ---: | ---: |
+| Mapa, nic się nie rusza | 0% rdzenia | 0% rdzenia |
+| Kursor nad innym programem | 0% rdzenia | 0% rdzenia |
+| Kursor krąży nad pustym miejscem mapy | 31% rdzenia | 31% rdzenia |
+| Kursor jeździ po całym oknie | 133% rdzenia | 115% rdzenia |
+| Pamięć z otwartą mapą | 139 MB | 140 MB |
+| Program na dysku (Windows) | 14,5 MB | 13,6 MB |
+| Instalator (Windows) | 7,6 MB | 6,4 MB |
+
+Stan dysku program czyta tylko po kliknięciu, nigdy sam. Włożoną kartę sprawdza co trzy sekundy, i to jedynie wtedy, gdy w komputerze jest czytnik.
+
 **Od wersji 0.4.0 ruch myszy prawie nic nie kosztuje.** Biblioteka okna prosiła o nowy obraz po każdym raporcie myszy, a mysz do gier wysyła ich do 8000 na sekundę. Teraz przechodzą tylko te ruchy, które coś w oknie zmieniają. Pomiar z 25 grudnia 2026, okno 1024 × 640 bez szkła, 4 rdzenie, wszystko rysuje procesor:
 
 | Sytuacja | 0.3.3 | 0.4.0 |

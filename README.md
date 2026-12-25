@@ -35,16 +35,18 @@ It is a small native program in English and Polish. No account, no telemetry, no
 **Know your drives**
 
 - **Speed test** with a verdict in one sentence, a chart over time and the same drive in your other ports. Save the result as a picture or CSV.
+- **Condition of a disk** from its own record (SMART): life left, temperature, hours of work and bad sectors, with a verdict you can act on.
 - **Fake drive check** that fills the free space and reads every block back, to find drives that lie about their size.
 - **Free space and file system** of every drive, also of partitions that your system cannot open: NTFS, exFAT, ext4, btrfs, APFS, LUKS and others.
-- **Safe eject** that names the programs still using a busy drive.
+- **Memory cards** in readers and in the computer's own slot, with their speed class.
+- **Safe eject** that names the programs still using a busy drive, and can let go of a card alone.
 
 **Test what you touch and hear**
 
 - **Mouse**: reports per second up to 8000, worn buttons, double clicks.
 - **Keyboard**: every key, how many work at once, ghosting. And your reaction time, with both.
 - **Microphone**: a trial recording with the level of your voice and of the noise.
-- **Headphones**: tones from 20 Hz to 20 kHz, left and right.
+- **Headphones and speakers**: tones from 20 Hz to 20 kHz, left and right.
 
 **Always at hand**
 
@@ -98,6 +100,10 @@ sudo dnf install ./USBscape-*-linux-x86_64.rpm
 
 ![Speed test of an SSD. After 40 seconds of writing the speed falls from 947 to 420 MB/s](docs/images/speed-test.webp)
 
+**Health** reads what the disk records about itself. It works for disks in USB cases, not for sticks and cards, which keep no such record.
+
+![Condition of an SSD: healthy, 97% of its life left, 38 °C, 1184 hours of work](docs/images/health.webp)
+
 ## Test a mouse, keyboard, microphone or headphones
 
 The mouse test counts every report the mouse sends, not the ones the screen has time to show. The click test catches a worn switch that clicks twice. Hold several keys to see whether the keyboard loses one or makes one up.
@@ -120,7 +126,7 @@ The mouse test counts every report the mouse sends, not the ones the screen has 
 | --- | --- |
 | ![Map with a Thunderbolt dock at 40 Gb/s](docs/images/thunderbolt.webp) | ![Timeline of a USB stick that keeps disconnecting](docs/images/connections.webp) |
 
-| Microphone test | Headphone test |
+| Microphone test | Sound test |
 | --- | --- |
 | ![A recording as a waveform, with the level of the voice and the noise](docs/images/microphone.webp) | ![A tone of 1 kHz with its place between 20 Hz and 20 kHz](docs/images/headphones.webp) |
 
@@ -141,7 +147,9 @@ All pictures show sample data, drawn by the program itself over a plain wallpape
 | | Windows | Linux | macOS |
 | --- | :---: | :---: | :---: |
 | Map, advice, drive and cable tests, history, eject | ✓ | ✓ | ✓ |
-| Microphone and headphone tests, clicks, reaction time | ✓ | ✓ | ✓ |
+| Memory cards in readers and slots | ✓ | ✓ | ✓ |
+| Condition of a disk (SMART) | ✓ | ✓ | only a yes or no, and rarely |
+| Microphone and sound tests, clicks, reaction time | ✓ | ✓ | ✓ |
 | Mouse reports and keys of one chosen device | ✓ | – | – |
 | File system of partitions that are not opened | ✓ | ✓ | ✓ |
 | From a device to the system's own tool | Device Manager | its folder in `/sys` | System Information |
@@ -211,7 +219,7 @@ Rust 2024 with [egui](https://github.com/emilk/egui) and [wgpu](https://github.c
 
 ### How it is tested
 
-- **86 automatic tests.** Those of the interface find controls by the names that screen readers get and click them, in both languages.
+- **99 automatic tests.** Those of the interface find controls by the names that screen readers get and click them, in both languages.
 - **A click-through on Windows.** A script uses the finished program like a person, takes pictures, and installs, updates and removes it.
 - **Not yet:** a systematic check with real USB devices, the macOS installer, a Thunderbolt or USB4 dock, and display scaling of 125–200%. If you have any of these, [your report](CONTRIBUTING.md#report-a-problem) is worth a lot.
 

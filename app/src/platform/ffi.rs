@@ -47,7 +47,7 @@ static LEVEL: AtomicU8 = AtomicU8::new(0);
 fn tray() -> HWND {
     TRAY.load(Relaxed) as HWND
 }
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 fn fill(out: &mut [u16], s: &str) {

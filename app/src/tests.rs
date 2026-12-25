@@ -4,6 +4,7 @@ use super::*;
 use crate::{export::*, glass::paint_to};
 use egui::{Color32, Event, PointerButton, RawInput, accesskit, pos2};
 use egui_wgpu::RenderState;
+use usb_core::Cause;
 
 struct Rig {
     app: App,
@@ -402,6 +403,43 @@ fn every_kind_has_a_name_and_a_card_can_leave_alone() {
     let tip = rig.app.verdict(port, port.device.as_ref().unwrap());
     assert_eq!(tip.title, "Brak karty.");
 }
+/// Open the condition of a drive, with a made up answer.
+fn health(rig: &mut Rig, drive: usize, answer: Option<health::Answer>) {
+    let answer = answer.unwrap_or_else(|| demo::health(10, true));
+    let snap = rig.app.snap.clone();
+    let port = &snap.volumes()[drive].0.key;
+    rig.app.open_health(port);
+    let key = rig.app.health_key();
+    rig.app.receive(Msg::Health(key, Box::new(answer)));
+    rig.settle();
+}
+#[test]
+fn a_disk_tells_how_it_is_doing() {
+    let mut rig = Rig::new(true, vec2(1440., 900.));
+    let snap = rig.app.snap.clone();
+    let [stick, ssd] = [0, 1].map(|i| snap.volumes()[i].0.clone());
+    assert_eq!(rig.app.health_note(&ssd).unwrap().0, "Sprawdź");
+    health(&mut rig, 1, Some(Err(Cause::Rights)));
+    assert!(rig.find("Odczytaj stan").is_some());
+    health(&mut rig, 1, None);
+    assert!(rig.find("Odczytaj ponownie").is_some());
+    assert_eq!(rig.app.health_note(&ssd).unwrap().0, "dobry, 97%");
+    // Saying no later keeps what is known.
+    health(&mut rig, 1, Some(Err(Cause::Refused)));
+    assert_eq!(rig.app.health_note(&ssd).unwrap().0, "dobry, 97%");
+    health(&mut rig, 1, Some(Ok(demo::worn())));
+    assert_eq!(rig.app.health_note(&ssd).unwrap().0, "wymaga uwagi");
+    // A stick keeps no record, but there is another test for it.
+    health(&mut rig, 0, Some(Err(Cause::Stick)));
+    assert!(rig.app.health_note(&stick).is_none());
+    rig.click("Zbadaj prawdziwą pojemność");
+    assert!(rig.app.bench.mode == Mode::Drive);
+    assert_eq!(rig.app.bench.profile, Profile::Capacity);
+    assert_eq!(
+        rig.app.bench.target,
+        stick.device.unwrap().id.volumes[0].guid
+    );
+}
 #[test]
 fn escape_closes_one_thing_at_a_time() {
     let mut rig = Rig::new(false, vec2(1440., 900.));
@@ -650,7 +688,7 @@ fn render_every_view() {
     ));
     let base = base.unwrap();
     type Prepare = fn(&mut Rig);
-    let views: [(&str, Vec2, Prepare); 40] = [
+    let views: [(&str, Vec2, Prepare); 45] = [
         ("map", vec2(1440., 900.), |_| {}),
         ("map-slow", vec2(1440., 900.), |r| {
             let slow = r.app.advice[0].subject().to_owned();
@@ -713,6 +751,19 @@ fn render_every_view() {
             r.app.page = Page::Bench;
             r.settle();
             r.say("Test again", "Testuj ponownie");
+        }),
+        ("health", vec2(1440., 1040.), |r| health(r, 1, None)),
+        ("health-worn", vec2(1440., 1040.), |r| {
+            health(r, 1, Some(Ok(demo::worn())))
+        }),
+        ("health-ask", vec2(1440., 900.), |r| {
+            health(r, 1, Some(Err(Cause::Rights)))
+        }),
+        ("health-stick", vec2(1440., 900.), |r| {
+            health(r, 0, Some(Err(Cause::Stick)))
+        }),
+        ("health-small", vec2(960., 620.), |r| {
+            health(r, 1, Some(Ok(demo::worn())))
         }),
         ("cables", vec2(1440., 900.), |r| {
             r.say("Test speed", "Testuj prędkość");
@@ -934,7 +985,7 @@ fn gear_at(rig: &mut Rig, view: usize) {
         let names = [
             ("Keyboard", "Klawiatura"),
             ("Microphone", "Mikrofon"),
-            ("Headphones", "Słuchawki"),
+            ("Sound", "Dźwięk"),
         ];
         rig.say(names[view - 3].0, names[view - 3].1);
     }

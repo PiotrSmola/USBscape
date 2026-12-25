@@ -57,6 +57,12 @@ On Linux you can check the Windows code as well, with the target `x86_64-pc-wind
 cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 ```
 
+The macOS code needs no Mac for this check, only `rustup target add aarch64-apple-darwin`:
+
+```bash
+cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
+```
+
 ## Find your way
 
 | Folder | Contents |

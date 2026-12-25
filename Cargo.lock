@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "disk-bench"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "crc32fast",
  "libc",
@@ -3017,7 +3017,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "disk-bench",
  "redb",
@@ -3387,10 +3387,11 @@ dependencies = [
 
 [[package]]
 name = "usb-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "fs2",
  "futures-lite",
+ "libc",
  "nusb",
  "plist",
  "serde",
@@ -3400,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "usbscape"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -3426,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "usbscape-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde_json",
  "usb-core",

@@ -41,7 +41,7 @@ Architecture: amd64
 Maintainer: Piotr Smoła <piotrsmola2002@gmail.com>
 Installed-Size: $(du -sk "$root" | cut -f1)
 Depends: $needs, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-xcb1, libxcursor1, libxi6, util-linux
-Recommends: mesa-vulkan-drivers, udisks2, xdg-utils
+Recommends: mesa-vulkan-drivers, udisks2, xdg-utils, pkexec | policykit-1
 Section: utils
 Priority: optional
 Homepage: https://github.com/PiotrSmola/ProjektBezNazwy2
@@ -61,7 +61,7 @@ Summary: See USB devices and find slow ports and cables
 License: GPL-3.0-only
 URL: https://github.com/PiotrSmola/ProjektBezNazwy2
 Requires: util-linux
-Recommends: vulkan-loader, mesa-vulkan-drivers, udisks2, xdg-utils, libxkbcommon-x11
+Recommends: vulkan-loader, mesa-vulkan-drivers, udisks2, xdg-utils, libxkbcommon-x11, polkit
 %description
 USBscape draws every port, cable and device, says in plain words what runs
 slower than it could, and tests drives, cables, mice, keyboards, microphones

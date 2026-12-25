@@ -418,6 +418,10 @@ impl App {
             self.gear_options(ui, left);
             return self.gear_view(ui, right);
         }
+        if self.bench.mode == Mode::Health {
+            self.health_options(ui, left);
+            return self.health_view(ui, right);
+        }
         self.bench_options(ui, left, &volumes);
         if self.bench.mode == Mode::Cable {
             self.cable_view(ui, right)
@@ -430,6 +434,7 @@ impl App {
         let l = self.lang;
         let modes = [
             (Mode::Drive, l.t("Drives", "Nośniki")),
+            (Mode::Health, l.t("Health", "Stan")),
             (Mode::Cable, l.t("Cables", "Kable")),
             (Mode::Gear, l.t("Peripherals", "Peryferia")),
         ];

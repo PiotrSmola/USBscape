@@ -1,5 +1,6 @@
 //! All unsafe USB calls are confined here. No code on the GUI thread opens a hub.
 use super::*;
+use smart::{Data, Line, Reply};
 use std::{
     collections::HashMap,
     io,
@@ -12,7 +13,7 @@ use windows_sys::{
     Win32::{
         Devices::{DeviceAndDriverInstallation::*, Properties::*, Usb::*},
         Foundation::*,
-        Storage::FileSystem::*,
+        Storage::{FileSystem::*, IscsiDisc::*},
         System::{
             IO::*, Ioctl::*, RestartManager::*, SystemInformation::GetSystemWindowsDirectoryW,
             Threading::CreateEventW,
@@ -87,7 +88,12 @@ impl Handle {
                 if err != ERROR_IO_PENDING {
                     return Err(err);
                 }
-                if GetOverlappedResultEx(h, &ov, &mut n, 2000, 0) == 0 {
+                // A disk that sleeps has to wake up first.
+                let limit = match op {
+                    IOCTL_SCSI_PASS_THROUGH => 15_000,
+                    _ => 2000,
+                };
+                if GetOverlappedResultEx(h, &ov, &mut n, limit, 0) == 0 {
                     let err = code();
                     CancelIoEx(h, &ov);
                     GetOverlappedResult(h, &ov, &mut n, 1);
@@ -745,6 +751,81 @@ pub fn details(port: &Port) -> Result<Details, u32> {
         max_speed,
         config,
     })
+}
+impl Line for Handle {
+    fn send(&mut self, command: &[u8], data: Data) -> Result<Reply, Cause> {
+        const SENSE: usize = size_of::<SCSI_PASS_THROUGH>();
+        const START: usize = (SENSE + 32).next_multiple_of(16);
+        let (direction, len) = match &data {
+            Data::None => (SCSI_IOCTL_DATA_UNSPECIFIED, 0),
+            Data::In(b) => (SCSI_IOCTL_DATA_IN, b.len()),
+            Data::Out(b) => (SCSI_IOCTL_DATA_OUT, b.len()),
+        };
+        let mut cdb = [0; 16];
+        cdb[..command.len()].copy_from_slice(command);
+        let head = SCSI_PASS_THROUGH {
+            Length: SENSE as _,
+            CdbLength: command.len() as _,
+            SenseInfoLength: 32,
+            DataIn: direction as _,
+            DataTransferLength: len as _,
+            TimeOutValue: 12,
+            DataBufferOffset: START,
+            SenseInfoOffset: SENSE as _,
+            Cdb: cdb,
+            ..unsafe { zeroed() }
+        };
+        let mut b = vec![0; START + len];
+        // SAFETY: The buffer is longer than the plain structure at its start.
+        unsafe {
+            b.as_mut_ptr()
+                .cast::<SCSI_PASS_THROUGH>()
+                .write_unaligned(head)
+        };
+        if let Data::Out(from) = &data {
+            b[START..].copy_from_slice(from)
+        }
+        let b = match self.ioctl(IOCTL_SCSI_PASS_THROUGH, b) {
+            Ok(b) => b,
+            Err(ERROR_ACCESS_DENIED) => return Err(Cause::Rights),
+            Err(
+                ERROR_FILE_NOT_FOUND
+                | ERROR_NO_SUCH_DEVICE
+                | ERROR_DEVICE_NOT_CONNECTED
+                | ERROR_DEV_NOT_EXIST,
+            ) => return Err(Cause::Gone),
+            // The chip or its driver knows no such command.
+            Err(_) => return Ok(Reply::default()),
+        };
+        if let Data::In(into) = data
+            && let Some(from) = b.get(START..)
+        {
+            let n = from.len().min(into.len());
+            into[..n].copy_from_slice(&from[..n])
+        }
+        Ok(Reply {
+            good: b.get(offset_of!(SCSI_PASS_THROUGH, ScsiStatus)) == Some(&0),
+            sense: b.get(SENSE..SENSE + 32).unwrap_or_default().into(),
+        })
+    }
+}
+/// What a disk tells about its condition. Asking needs an administrator.
+pub fn health(disk: u32, vid: u16, pid: u16) -> Result<Health, Cause> {
+    let path = format!(r"\\.\PhysicalDrive{disk}");
+    let failed = |e| match e {
+        ERROR_ACCESS_DENIED => Cause::Rights,
+        ERROR_FILE_NOT_FOUND => Cause::Gone,
+        e => Cause::System(io::Error::from_raw_os_error(e as _).to_string()),
+    };
+    let handle = Handle::open(&path, 0).map_err(failed)?;
+    let about = handle
+        .query(IOCTL_STORAGE_QUERY_PROPERTY, 0, 1024)
+        .map_err(failed)?;
+    if about.get(offset_of!(STORAGE_DEVICE_DESCRIPTOR, RemovableMedia)) == Some(&1) {
+        return Err(Cause::Stick);
+    }
+    let mut handle = Handle::open(&path, GENERIC_READ | GENERIC_WRITE).map_err(failed)?;
+    smart::read(&mut handle, vid, pid)
 }
 pub fn eject(instance_id: &str) -> Result<(), u32> {
     if !instance_id.starts_with("USB\\VID_") {

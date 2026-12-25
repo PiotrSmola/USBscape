@@ -9,5 +9,5 @@ Exec=usbscape
 Icon=usbscape
 Terminal=false
 Categories=System;HardwareSettings;
-Keywords=usb;port;cable;speed;benchmark;mouse;keyboard;microphone;headphones;kabel;prędkość;mysz;klawiatura;
+Keywords=usb;port;cable;speed;benchmark;smart;disk;mouse;keyboard;microphone;headphones;kabel;prędkość;mysz;klawiatura;
 StartupWMClass=USBscape

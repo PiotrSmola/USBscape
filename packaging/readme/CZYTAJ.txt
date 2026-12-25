@@ -3,7 +3,8 @@ USBscape {version}
 
 USBscape pokazuje, co jest podłączone do komputera, co działa wolniej,
 niż mogłoby, i czy winny jest port, czy kabel. Sprawdza też nośniki,
-kable, myszy, klawiatury, mikrofony i słuchawki.
+kable, myszy, klawiatury, mikrofony i słuchawki oraz pokazuje, w jakim
+stanie są dyski USB.
 
 
 Pierwsze kroki
@@ -27,6 +28,9 @@ Warto wiedzieć
   końcu. Mimo to miej kopię ważnych plików.
 - Wykrywanie podróbek zapełnia wolne miejsce na nośniku. Na dużym może
   to trwać godzinami.
+- Żeby odczytać stan dysku (SMART), system pyta o zgodę administratora.
+  Na dysku nic się nie zmienia. Pendrive'y i karty pamięci nie zapisują
+  swojego stanu.
 - Dźwięki testowe bywają głośne. Zaczynaj cicho, zwłaszcza w słuchawkach.
 - Nagrania z testu mikrofonu zostają w pamięci i znikają, gdy wyjdziesz
   z testu.

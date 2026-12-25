@@ -158,6 +158,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
                 ..Default::default()
             }),
             owner: loc.clone(),
+            number: Some(disk),
             disk: name,
             ..Default::default()
         });
@@ -194,6 +195,7 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         };
         let b = result.entry(name.clone()).or_insert_with(|| Block {
             owner: loc.to_string(),
+            number: name.strip_prefix("disk").and_then(|n| n.parse().ok()),
             disk: name,
             ..Default::default()
         });
@@ -224,4 +226,28 @@ pub(super) fn eject(b: &Block, _: bool) -> io::Result<()> {
     } else {
         Err(io::Error::other("diskutil eject"))
     }
+}
+/// macOS passes no questions on to USB disks. What it knows by itself is
+/// whether the disk expects to fail, and that only for few of them.
+pub(super) fn health(disk: u32, _: u16, _: u16) -> Result<Health, Cause> {
+    let args = ["info", "-plist", &format!("disk{disk}")];
+    let d = query("/usr/sbin/diskutil", &args).map_err(|e| Cause::System(e.to_string()))?;
+    let is = |key: &str| get(&d, key).and_then(Value::as_boolean) == Some(true);
+    if string(&d, "DeviceIdentifier").is_empty() {
+        return Err(Cause::Gone);
+    }
+    if is("RemovableMedia") {
+        return Err(Cause::Stick);
+    }
+    let failing = match string(&d, "SMARTStatus") {
+        "Verified" => false,
+        "Failing" | "About to Fail" => true,
+        _ => return Err(Cause::Silent),
+    };
+    Ok(Health {
+        model: string(&d, "MediaName").into(),
+        turns: is("SolidState").then_some(1),
+        failing: Some(failing),
+        ..Default::default()
+    })
 }
