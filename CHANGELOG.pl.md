@@ -2,6 +2,13 @@
 
 Po angielsku: [CHANGELOG.md](CHANGELOG.md). Pierwsza liczba wersji to na razie 0. Druga rośnie, gdy przybywa funkcji, a trzecia przy poprawkach. Każda paczka ma własny numer, więc dwie różne nigdy nie nazywają się tak samo.
 
+## 0.6.1 (2026-12-25)
+
+**Naprawione**
+
+- Program zamykał się po naciśnięciu Testuj ponownie przy nośniku, który miał już wykres. Pytanie przed testem i lupa na wykresie chciały w tej samej chwili tego samego obrazu pod swoim szkłem. To samo mogło się stać, gdy samouczek ruszał przy otwartej lupie na mapie.
+- Błąd w rysowaniu jednego obrazu nie zamyka już programu.
+
 ## 0.6.0 (2026-12-25)
 
 **Nowe**

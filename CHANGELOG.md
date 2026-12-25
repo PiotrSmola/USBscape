@@ -2,6 +2,13 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org). While the first number is 0, the second one grows with new features and the third one with fixes. In Polish: [CHANGELOG.pl.md](CHANGELOG.pl.md). Every package that leaves this repository gets a number of its own, so two different builds never share one.
 
+## 0.6.1 (2026-12-25)
+
+**Fixed**
+
+- The program ended when you pressed Test again on a drive that already had a chart. The question before the test and the lens on the chart wanted the same picture under their glass at the same moment. The same could happen when the tour started while the magnifier was open on the map.
+- A mistake in drawing one picture no longer ends the program.
+
 ## 0.6.0 (2026-12-25)
 
 **New**

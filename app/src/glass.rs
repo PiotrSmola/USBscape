@@ -3,10 +3,17 @@
 //! the glass is visible through it.
 use egui::*;
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+};
 use wgpu::util::DeviceExt;
 
 const SHAPES: usize = 6;
+/// The scene of sheets and bubbles, which can lie over a lens.
+pub const SHEET: usize = 3;
+/// With one more for the desktop under the full window.
+const SCENES: usize = SHEET + 2;
 /// Blur works on a quarter of the resolution.
 const SCALE: u32 = 4;
 const PASSES: [f32; 5] = [1., 0.5, 1.5, 2.5, 3.5];
@@ -89,7 +96,8 @@ pub struct Look {
     pub shadow: f32,
     pub tint: Color32,
     pub rim: f32,
-    /// Which scene to sample: 0 is below all glass, 1 includes it.
+    /// Which scene to sample: 0 is below all glass, 1 includes it, 2 is for
+    /// lenses and `SHEET` for a sheet or a bubble over everything.
     pub level: usize,
     /// Least amount of tint, and the brightness that text on it needs.
     pub least: f32,
@@ -123,12 +131,12 @@ pub struct Engine {
     draw: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
-    scenes: [Option<Scene>; 4],
+    scenes: [Option<Scene>; SCENES],
     paper: Option<Paper>,
     /// What each scene shows, to leave it alone while that stays the same.
-    taken: [Option<Taken>; 4],
+    taken: [Option<Taken>; SCENES],
     /// Grows whenever a scene is drawn again.
-    turns: [u64; 4],
+    turns: [u64; SCENES],
     /// Grows whenever a texture gets another picture under the same name.
     stamp: Cell<u64>,
     /// The panes of the last frames. An unchanged pane keeps its shape, so that
@@ -263,7 +271,7 @@ fn target<'a>(
 impl Engine {
     /// How often each scene was drawn.
     #[cfg(test)]
-    pub fn turns(&self) -> [u64; 4] {
+    pub fn turns(&self) -> [u64; SCENES] {
         self.turns
     }
     /// Wait until the graphics card has drawn everything it was given.
@@ -271,6 +279,14 @@ impl Engine {
         let _ = self.state.device.poll(wgpu::PollType::Wait);
     }
     pub fn new(state: &RenderState) -> Self {
+        // A mistake in one picture must not end the program, and with it a test
+        // of a drive. While developing it should be loud.
+        if !cfg!(debug_assertions) {
+            state.device.on_uncaptured_error(Box::new(|e| match e {
+                wgpu::Error::Validation { .. } => eprintln!("{e}"),
+                e => panic!("{e}"),
+            }))
+        }
         let sampler = state.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -281,10 +297,10 @@ impl Engine {
             blur: pipeline(state, "blur", include_str!("blur.wgsl"), false),
             state: state.clone(),
             sampler,
-            scenes: [const { None }; 4],
+            scenes: [const { None }; SCENES],
             paper: None,
-            taken: [const { None }; 4],
-            turns: [0; 4],
+            taken: [const { None }; SCENES],
+            turns: [0; SCENES],
             stamp: Cell::new(0),
             panes: RefCell::default(),
         }
@@ -422,18 +438,29 @@ impl Engine {
         clear: Color32,
     ) {
         let near = joined(regions.iter().map(|r| r.expand(64.)));
+        let panes = self.panes.borrow();
         let shapes = ctx.graphics(|g| {
             layers
                 .iter()
                 .filter_map(|id| g.get(*id))
                 .flat_map(|l| l.all_entries())
                 .filter(|s| {
+                    // Glass that looks at this very scene cannot be part of it.
+                    // The graphics card refuses that.
+                    if let Shape::Callback(c) = &s.shape
+                        && panes.iter().any(|o| {
+                            o.level == level && Arc::ptr_eq(&o.shape.callback, &c.callback)
+                        })
+                    {
+                        return false;
+                    }
                     let r = s.shape.visual_bounding_rect().intersect(s.clip_rect);
                     r.is_positive() && near.iter().any(|n| n.intersects(r))
                 })
                 .cloned()
                 .collect::<Vec<_>>()
         });
+        drop(panes);
         let screen = ctx.screen_rect().size();
         self.expose(ctx, screen, shapes, (level, passes), &near, clear)
     }

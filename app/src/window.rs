@@ -565,9 +565,9 @@ impl App {
         let p = ui.painter().clone();
         self.veil(ui, r);
         let sheet = Rect::from_center_size(r.center(), vec2(480., 312.));
-        self.capture(ui, 2, &[sheet]);
+        self.capture(ui, glass::SHEET, &[sheet]);
         let look = Look {
-            level: 2,
+            level: glass::SHEET,
             ..self.look(22., 1.)
         };
         let blobs = [Blob::pane(sheet, 18.)];
@@ -628,9 +628,9 @@ impl App {
         };
         let size = vec2(460., if raw { 330. } else { 300. });
         let sheet = Rect::from_center_size(r.center(), size);
-        self.capture(ui, 2, &[sheet]);
+        self.capture(ui, glass::SHEET, &[sheet]);
         let look = Look {
-            level: 2,
+            level: glass::SHEET,
             ..self.look(22., 1.)
         };
         let blob = Blob::pane(sheet, 18.).tint(2.);

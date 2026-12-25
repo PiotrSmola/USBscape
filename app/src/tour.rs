@@ -118,7 +118,15 @@ const STEPS: [Step; 7] = [
     ),
 ];
 /// Newest first. Only what someone notices, the rest is in CHANGELOG.md.
-const NEWS: [News; 8] = [
+const NEWS: [News; 9] = [
+    News {
+        version: "0.6.1",
+        items: &[],
+        fixes: &[(
+            "Test again no longer closes the program when the drive already has a chart.",
+            "Testuj ponownie nie zamyka już programu, gdy nośnik ma wykres.",
+        )],
+    },
     News {
         version: "0.6.0",
         items: &[Item {
@@ -590,9 +598,9 @@ impl App {
             p.rect_filled(along(9., 1., 11.), 1, pal.sub);
             p.rect_filled(along(26., 8., 17.), 4, pal.brand);
         }
-        self.capture(ui, 2, &[bubble]);
+        self.capture(ui, glass::SHEET, &[bubble]);
         let look = Look {
-            level: 2,
+            level: glass::SHEET,
             ..self.look(20., 1.)
         };
         let blob = [Blob::pane(bubble, 16.).tint(2.)];
@@ -672,9 +680,9 @@ impl App {
         let tall = if steps.is_empty() { 300. } else { 560. };
         let size = vec2(600., (r.height() - TOP - 36.).min(tall));
         let sheet = Rect::from_center_size(r.center() + vec2(0., 24.), size);
-        self.capture(ui, 2, &[sheet]);
+        self.capture(ui, glass::SHEET, &[sheet]);
         let look = Look {
-            level: 2,
+            level: glass::SHEET,
             ..self.look(22., 1.)
         };
         let blob = [Blob::pane(sheet, 18.).tint(2.)];

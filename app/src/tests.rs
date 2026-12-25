@@ -869,6 +869,42 @@ fn render_every_view() {
         }
     }
 }
+/// The graphics card refuses a picture that is made of itself. That ended the
+/// program when a sheet opened in the same frame as the lens on a chart.
+#[test]
+fn sheets_open_over_every_piece_of_glass() {
+    let instance = wgpu::Instance::default();
+    let config = Default::default();
+    let state = pollster::block_on(RenderState::create(
+        &config, &instance, None, None, 1, false,
+    ));
+    let Ok(state) = state else {
+        eprintln!("no graphics adapter here, nothing was drawn");
+        return;
+    };
+    for page in [Page::Bench, Page::Map, Page::History, Page::Settings] {
+        let mut rig = Rig::new(false, vec2(1200., 760.));
+        rig.light(&state);
+        rig.app.page = page;
+        rig.app.map.lens = true;
+        rig.app.bench.target = rig.app.snap.volumes()[1].2.guid.clone();
+        rig.frames(3, vec![Event::PointerMoved(pos2(560., 420.))]);
+        if page == Page::Bench {
+            rig.click("Test again");
+            assert!(rig.app.bench.consent.is_some());
+            rig.frames(3, vec![]);
+            rig.click("Cancel");
+        }
+        rig.app.all_news();
+        rig.frames(3, vec![]);
+        rig.click("Show me");
+        rig.app.map.lens = true;
+        rig.frames(3, vec![]);
+        rig.app.settings.welcomed = false;
+        rig.frames(3, vec![]);
+        assert!(rig.app.engine.as_ref().unwrap().turns()[glass::SHEET] > 0);
+    }
+}
 /// What a frame costs. A software adapter makes the work on pixels visible, and
 /// that is the part a small graphics card feels.
 #[test]
@@ -936,7 +972,7 @@ fn cost_of_a_frame() {
         let [w, h] = [size.x as u32, size.y as u32];
         let view = offscreen(&state, w, h).create_view(&Default::default());
         let (mut below, mut work, mut last) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
-        let mut turns = [0; 4];
+        let mut turns = Default::default();
         const N: usize = 24;
         for i in 0..N + 4 {
             let start = Instant::now();
