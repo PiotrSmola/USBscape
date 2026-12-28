@@ -4,6 +4,8 @@
 
 # USBscape
 
+https://usbscape.pages.dev/
+
 **See what is plugged into your computer, what runs slower than it could, and whether the port or the cable is to blame.**
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0-2f6f5e)](LICENSE)
