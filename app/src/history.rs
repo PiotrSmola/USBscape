@@ -196,7 +196,7 @@ impl App {
                 }
                 self.bench.result = Some(t.clone());
                 self.bench.error = None;
-                self.bench.cables = false;
+                self.bench.mode = Mode::Drive;
                 self.page = Page::Bench;
             }
             y += 82.;

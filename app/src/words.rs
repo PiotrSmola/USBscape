@@ -42,7 +42,38 @@ pub fn controller(name: &str) -> (String, String) {
         .unwrap_or_else(|| "USB".into());
     (maker, version)
 }
+/// For systems that name a controller only by its class.
+fn chip_maker(vendor: u16) -> &'static str {
+    match vendor {
+        0x8086 => "Intel",
+        0x1022 | 0x1002 => "AMD",
+        0x1b21 => "ASMedia",
+        0x1912 => "Renesas",
+        0x1106 => "VIA",
+        0x1b73 => "Fresco",
+        0x1b6f => "Etron",
+        0x10de => "NVIDIA",
+        0x104c => "Texas Instruments",
+        0x17cb => "Qualcomm",
+        _ => "",
+    }
+}
 impl Lang {
+    /// The switch for starting without being asked. Tests expect one name.
+    pub fn starts(self) -> &'static str {
+        if cfg!(any(windows, test)) {
+            self.t("Start with Windows", "Uruchamiaj z systemem")
+        } else {
+            self.t("Start with the system", "Uruchamiaj z systemem")
+        }
+    }
+    /// The button of a notification.
+    pub fn offer(self, test: bool) -> &'static str {
+        match test {
+            true => self.t("Test speed", "Testuj prędkość"),
+            false => self.t("Show on map", "Pokaż na mapie"),
+        }
+    }
     /// At most `digits` decimals, without trailing zeros.
     fn number(self, v: f64, digits: usize) -> String {
         let s = format!("{v:.digits$}");
@@ -65,6 +96,18 @@ impl Lang {
             b => (b / 1e12, 2, "TB"),
         };
         format!("{} {unit}", self.number(v, digits))
+    }
+    /// All digits, in groups of three.
+    pub fn thousands(self, n: u64) -> String {
+        let (s, gap) = (n.to_string(), if self.0 { '\u{a0}' } else { ',' });
+        let mut out = String::new();
+        for (i, c) in s.chars().enumerate() {
+            if i > 0 && (s.len() - i) % 3 == 0 {
+                out.push(gap)
+            }
+            out.push(c)
+        }
+        out
     }
     /// Whole numbers above 100, one decimal below.
     pub fn rate(self, mbs: f64) -> String {
@@ -113,14 +156,46 @@ impl Lang {
             Kind::Keyboard => self.t("keyboard", "klawiatura"),
             Kind::Gamepad => self.t("gamepad", "pad"),
             Kind::Camera => self.t("camera", "kamera"),
+            Kind::Capture => self.t("video capture", "przechwytywanie obrazu"),
             Kind::Audio => self.t("audio", "dźwięk"),
-            Kind::Network => self.t("network", "sieć"),
+            Kind::Microphone => self.t("microphone", "mikrofon"),
+            Kind::Speaker => self.t("speakers", "głośniki"),
+            Kind::SoundCard => self.t("sound card", "karta dźwiękowa"),
+            Kind::Instrument => self.t("instrument, MIDI", "instrument, MIDI"),
+            Kind::Network => self.t("network card", "karta sieciowa"),
+            Kind::Wifi => self.t("Wi-Fi card", "karta Wi-Fi"),
             Kind::Bluetooth => "Bluetooth",
             Kind::Serial => self.t("serial port", "port szeregowy"),
             Kind::Phone => self.t("phone", "telefon"),
             Kind::Printer => self.t("printer", "drukarka"),
+            Kind::Scanner => self.t("scanner", "skaner"),
+            Kind::Tablet => self.t("graphics tablet", "tablet graficzny"),
+            Kind::Display => self.t("display", "monitor"),
+            Kind::Key => self.t("security key", "klucz bezpieczeństwa"),
+            Kind::Lights => self.t("lights and fans", "podświetlenie i wentylatory"),
+            Kind::Reader => self.t("card reader", "czytnik kart"),
+            Kind::Card => self.t("memory card", "karta pamięci"),
             Kind::Other => self.t("device", "urządzenie"),
         }
+    }
+    /// The speed of a link, or the kind of a card that has none.
+    pub fn link(self, d: &Device) -> &str {
+        match &d.id.card {
+            Some(c) if d.speed == Speed::Unknown => &c.kind,
+            _ if d.empty() && d.kind() == Kind::Reader => self.t("no card", "brak karty"),
+            _ => d.speed.label(),
+        }
+    }
+    /// What to say about the current of a device. The number comes from its USB
+    /// description and nobody measures it. A phone charges with far more.
+    pub fn current(self, k: Kind, ma: u16) -> (&'static str, String) {
+        if k == Kind::Phone {
+            let unknown = self.t("not measured", "brak pomiaru");
+            return (self.t("Charging", "Ładowanie"), unknown.into());
+        }
+        let most = self.t("up to", "do");
+        let name = self.t("Declared draw", "Deklarowany pobór");
+        (name, format!("{most} {ma} mA"))
     }
     pub fn failure(self, e: &Failure) -> &'static str {
         match e {
@@ -154,12 +229,31 @@ impl Lang {
 }
 impl App {
     fn port_word(&self, p: &Port, usb: &str, plain: &str) -> String {
-        let kind = if p.type_c { usb } else { plain };
+        let kind = match (p.usb4, p.type_c) {
+            _ if p.slot() => self.lang.t("Slot", "Slot").into(),
+            (true, _) => usb.replace("USB-C", "USB4"),
+            (_, true) => usb.into(),
+            _ => plain.to_owned(),
+        };
         let mut s = format!("{kind} {}", p.number);
         if let Some(l) = self.labels.get(&p.key).filter(|l| !l.name.is_empty()) {
             s += &format!(", {}", l.name);
         }
         s
+    }
+    /// How to draw a socket. Some boards do not report USB-C, then the name a
+    /// person gave the port counts.
+    pub fn form(&self, p: &Port) -> crate::art::Form {
+        use crate::art::Form;
+        let named = |l: &storage::Label| {
+            let name = l.name.to_lowercase().replace(['-', ' '], "");
+            ["usbc", "typec", "typc"].iter().any(|w| name.contains(w))
+        };
+        match p.type_c || self.labels.get(&p.key).is_some_and(named) {
+            _ if p.slot() => Form::Slot,
+            true => Form::C,
+            false => Form::A,
+        }
     }
     pub fn port_name(&self, p: &Port) -> String {
         self.port_word(p, "USB-C", "Port")
@@ -245,6 +339,40 @@ impl App {
                 body: tip.body,
             };
         }
+        if d.empty() {
+            let (title, body) = if d.kind() == Kind::Reader {
+                (
+                    l.t("No card inside.", "Brak karty."),
+                    l.t(
+                        "Put one in and it shows up here by itself.",
+                        "Włóż kartę, a sama się tu pojawi.",
+                    ),
+                )
+            } else {
+                (
+                    l.t("Reports no memory.", "Nie zgłasza pamięci."),
+                    l.t(
+                        "The computer sees the device but nothing to read in it. A card reader without a card looks like this, and so does a stick with broken memory.",
+                        "Komputer widzi urządzenie, ale nic do odczytania w środku. Tak wygląda czytnik bez karty, a także pendrive z uszkodzoną pamięcią.",
+                    ),
+                )
+            };
+            return Tip {
+                title: title.into(),
+                body: body.into(),
+            };
+        }
+        if d.kind() == Kind::Card {
+            return Tip {
+                title: l.t("The card is ready.", "Karta jest gotowa.").into(),
+                body: l
+                    .t(
+                        "It sits in the computer's own slot, so USB does not limit it. The system does not report the speed of this slot.",
+                        "Siedzi w czytniku komputera, więc USB jej nie ogranicza. System nie podaje prędkości tego czytnika.",
+                    )
+                    .into(),
+            };
+        }
         if d.speed == Speed::Unknown {
             return Tip {
                 title: l.t("Connected.", "Podłączone.").into(),
@@ -278,6 +406,21 @@ impl App {
                     (false, false) => format!(
                         "The link runs at {speed}, shared by everything behind this socket."
                     ),
+                },
+            };
+        }
+        if d.hub.is_some() && d.speed < d.max_speed {
+            let most = d.max_speed.label();
+            return Tip {
+                title: l.t("Fast enough.", "Wystarczająco szybki.").into(),
+                body: if l.0 {
+                    format!(
+                        "Łącze ma {speed}, a hub potrafi {most}. Nic, co jest do niego podłączone, nie potrzebuje więcej."
+                    )
+                } else {
+                    format!(
+                        "The link runs at {speed}, the hub can do {most}. Nothing plugged into it needs more."
+                    )
                 },
             };
         }
@@ -335,6 +478,13 @@ impl App {
                 .t(
                     "The port is fast enough, so suspect the cable or adapter.",
                     "Port jest dość szybki, więc podejrzany jest kabel lub przejściówka.",
+                )
+                .into(),
+            Advice::Unsure { .. } => self
+                .lang
+                .t(
+                    "Check the cable first, then try another port. This computer does not report whether this one is fast.",
+                    "Najpierw sprawdź kabel, potem inny port. Komputer nie podaje, czy ten jest szybki.",
                 )
                 .into(),
             Advice::NoFasterPort { .. } => self
@@ -413,11 +563,35 @@ impl App {
         if h.thunderbolt {
             return ("Thunderbolt".into(), h.name.clone());
         }
-        let (maker, version) = controller(&h.name);
-        let title = if maker.is_empty() {
-            format!("{} {}", l.t("Controller", "Kontroler"), index + 1)
+        if h.slots() {
+            let title = l.t("Memory cards", "Karty pamięci");
+            let note = l.t("the computer's own slot", "czytnik w komputerze");
+            return (title.into(), note.into());
+        }
+        let maker = |h: &Hub| {
+            let named = controller(&h.name).0;
+            let chip = h.chip.filter(|_| named.is_empty());
+            chip.map_or(named, |(vendor, _)| chip_maker(vendor).into())
+        };
+        let word = l.t("Controller", "Kontroler");
+        let own = maker(h);
+        // Which one of several from the same maker.
+        let roots = self.snap.roots.iter().enumerate();
+        let same: Vec<_> = roots
+            .filter(|(_, r)| !r.thunderbolt && !r.slots() && maker(r) == own)
+            .map(|(i, _)| i)
+            .collect();
+        let title = if own.is_empty() {
+            format!("{word} {}", index + 1)
+        } else if same.len() > 1 {
+            let n = same.iter().take_while(|i| **i < index).count() + 1;
+            format!("{word} {own} {n}")
         } else {
-            format!("{} {maker}", l.t("Controller", "Kontroler"))
+            format!("{word} {own}")
+        };
+        let version = match h.chip {
+            Some(c) if usb_core::usb4_chip(c) => "USB4".into(),
+            _ => controller(&h.name).1,
         };
         let ports = l.plural(
             h.ports.len(),
@@ -459,6 +633,13 @@ mod tests {
         );
     }
     #[test]
+    fn declared_current_is_no_measurement() {
+        let (en, pl) = (Lang(false), Lang(true));
+        assert_eq!(en.current(Kind::Mouse, 100).1, "up to 100 mA");
+        assert_eq!(pl.current(Kind::Storage, 896).1, "do 896 mA");
+        assert!(!pl.current(Kind::Phone, 500).1.contains("500"));
+    }
+    #[test]
     fn sizes() {
         let (en, pl) = (Lang(false), Lang(true));
         assert_eq!(en.size(268_000_000), "268 MB");
@@ -471,5 +652,8 @@ mod tests {
             ("38,4".into(), "1012".into())
         );
         assert_eq!(en.rate(100.), "100");
+        assert_eq!(en.thousands(412_000_000_512), "412,000,000,512");
+        assert_eq!(pl.thousands(1_000), "1\u{a0}000");
+        assert_eq!(pl.thousands(999), "999");
     }
 }

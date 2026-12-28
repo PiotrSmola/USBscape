@@ -3,9 +3,17 @@
 //! the glass is visible through it.
 use egui::*;
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+};
 use wgpu::util::DeviceExt;
 
 const SHAPES: usize = 6;
+/// The scene of sheets and bubbles, which can lie over a lens.
+pub const SHEET: usize = 3;
+/// With one more for the desktop under the full window.
+const SCENES: usize = SHEET + 2;
 /// Blur works on a quarter of the resolution.
 const SCALE: u32 = 4;
 const PASSES: [f32; 5] = [1., 0.5, 1.5, 2.5, 3.5];
@@ -88,17 +96,20 @@ pub struct Look {
     pub shadow: f32,
     pub tint: Color32,
     pub rim: f32,
-    /// Which scene to sample: 0 is below all glass, 1 includes it.
+    /// Which scene to sample: 0 is below all glass, 1 includes it, 2 is for
+    /// lenses and `SHEET` for a sheet or a bubble over everything.
     pub level: usize,
     /// Least amount of tint, and the brightness that text on it needs.
     pub least: f32,
     pub goal: f32,
     /// No shadow from this height down, for a panel above the taskbar.
     pub floor: f32,
+    /// The window ends this far from the glass, and so does the shadow.
+    pub reach: f32,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
     screen: [f32; 4],
     look: [f32; 4],
@@ -120,10 +131,42 @@ pub struct Engine {
     draw: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
-    scenes: [Option<Scene>; 3],
+    scenes: [Option<Scene>; SCENES],
     paper: Option<Paper>,
+    /// What each scene shows, to leave it alone while that stays the same.
+    taken: [Option<Taken>; SCENES],
+    /// Grows whenever a scene is drawn again.
+    turns: [u64; SCENES],
+    /// Grows whenever a texture gets another picture under the same name.
+    stamp: Cell<u64>,
+    /// The panes of the last frames. An unchanged pane keeps its shape, so that
+    /// the scenes above it can tell that nothing happened.
+    panes: RefCell<Vec<Pane>>,
 }
-/// The finished background of the full window, a quarter of its size.
+#[derive(PartialEq)]
+struct Taken {
+    shapes: Vec<epaint::ClippedShape>,
+    near: Vec<Rect>,
+    clear: Color32,
+    passes: usize,
+    scale: f32,
+    stamp: u64,
+}
+struct Pane {
+    level: usize,
+    turn: u64,
+    params: Params,
+    shape: epaint::PaintCallback,
+    frame: u64,
+}
+/// New pictures reach the graphics card after the frame that loaded them, so
+/// scenes of that frame lack them.
+pub fn stale(ctx: &Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(Id::new("stale"), frame));
+}
+/// The finished background of the full window, a quarter of its size. It covers
+/// a little more than the window, so that a move only has to shift it.
 struct Paper {
     id: TextureId,
     view: wgpu::TextureView,
@@ -226,7 +269,24 @@ fn target<'a>(
     })
 }
 impl Engine {
+    /// How often each scene was drawn.
+    #[cfg(test)]
+    pub fn turns(&self) -> [u64; SCENES] {
+        self.turns
+    }
+    /// Wait until the graphics card has drawn everything it was given.
+    pub fn finish(&self) {
+        let _ = self.state.device.poll(wgpu::PollType::Wait);
+    }
     pub fn new(state: &RenderState) -> Self {
+        // A mistake in one picture must not end the program, and with it a test
+        // of a drive. While developing it should be loud.
+        if !cfg!(debug_assertions) {
+            state.device.on_uncaptured_error(Box::new(|e| match e {
+                wgpu::Error::Validation { .. } => eprintln!("{e}"),
+                e => panic!("{e}"),
+            }))
+        }
         let sampler = state.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -237,8 +297,12 @@ impl Engine {
             blur: pipeline(state, "blur", include_str!("blur.wgsl"), false),
             state: state.clone(),
             sampler,
-            scenes: [None, None, None],
+            scenes: [const { None }; SCENES],
             paper: None,
+            taken: [const { None }; SCENES],
+            turns: [0; SCENES],
+            stamp: Cell::new(0),
+            panes: RefCell::default(),
         }
     }
     pub fn state(&self) -> &RenderState {
@@ -295,6 +359,7 @@ impl Engine {
             },
             size,
         );
+        self.stamp.set(self.stamp.get() + 1);
         b.origin = shot.origin;
         b.luma = luma;
         b.turn += 1;
@@ -372,24 +437,37 @@ impl Engine {
         regions: &[Rect],
         clear: Color32,
     ) {
-        let near: Vec<_> = regions.iter().map(|r| r.expand(64.)).collect();
+        let near = joined(regions.iter().map(|r| r.expand(64.)));
+        let panes = self.panes.borrow();
         let shapes = ctx.graphics(|g| {
             layers
                 .iter()
                 .filter_map(|id| g.get(*id))
                 .flat_map(|l| l.all_entries())
                 .filter(|s| {
+                    // Glass that looks at this very scene cannot be part of it.
+                    // The graphics card refuses that.
+                    if let Shape::Callback(c) = &s.shape
+                        && panes.iter().any(|o| {
+                            o.level == level && Arc::ptr_eq(&o.shape.callback, &c.callback)
+                        })
+                    {
+                        return false;
+                    }
                     let r = s.shape.visual_bounding_rect().intersect(s.clip_rect);
                     r.is_positive() && near.iter().any(|n| n.intersects(r))
                 })
                 .cloned()
                 .collect::<Vec<_>>()
         });
-        self.expose(ctx, shapes, (level, passes), &near, clear)
+        drop(panes);
+        let screen = ctx.screen_rect().size();
+        self.expose(ctx, screen, shapes, (level, passes), &near, clear)
     }
     fn expose(
         &mut self,
         ctx: &Context,
+        area: Vec2,
         shapes: Vec<epaint::ClippedShape>,
         (level, passes): (usize, usize),
         near: &[Rect],
@@ -397,9 +475,43 @@ impl Engine {
     ) {
         let scale = ctx.pixels_per_point();
         let limit = self.state.device.limits().max_texture_dimension_2d;
-        let size = ctx.screen_rect().size() * scale;
+        let size = area * scale;
         let size = [size.x, size.y].map(|v| (v.round() as u32).clamp(1, limit));
-        if self.scenes[level].as_ref().is_none_or(|s| s.size != size) {
+        // Counts as another picture in the frame after the loading one.
+        let loaded = ctx.data(|d| d.get_temp::<u64>(Id::new("stale")));
+        if loaded.is_some_and(|f| f < ctx.cumulative_frame_nr()) {
+            ctx.data_mut(|d| d.remove::<u64>(Id::new("stale")));
+            self.stamp.set(self.stamp.get() + 1);
+        }
+        let taken = Taken {
+            shapes,
+            near: near.to_vec(),
+            clear,
+            passes,
+            scale,
+            stamp: self.stamp.get(),
+        };
+        let fits = self.scenes[level].as_ref().is_some_and(|s| s.size == size);
+        if fits && self.taken[level].as_ref() == Some(&taken) {
+            return;
+        }
+        self.turns[level] += 1;
+        // Only the pieces under glass, and each of them from the bottom up.
+        let shapes = near
+            .iter()
+            .flat_map(|n| {
+                taken.shapes.iter().filter_map(|s| {
+                    let clip_rect = s.clip_rect.intersect(*n);
+                    let seen = s.shape.visual_bounding_rect().intersect(clip_rect);
+                    seen.is_positive().then(|| epaint::ClippedShape {
+                        clip_rect,
+                        shape: s.shape.clone(),
+                    })
+                })
+            })
+            .collect();
+        self.taken[level] = Some(taken);
+        if !fits {
             self.scenes[level] = Some(self.scene(size));
         }
         let Some(scene) = &mut self.scenes[level] else {
@@ -423,7 +535,7 @@ impl Engine {
         let hull = near
             .iter()
             .fold(Rect::NOTHING, |a, b| a.union(*b))
-            .intersect(ctx.screen_rect());
+            .intersect(Rect::from_min_size(Pos2::ZERO, area));
         let small = size.map(|v| v.div_ceil(SCALE));
         let px = |v: f32, max: u32| ((v * scale / SCALE as f32).max(0.) as u32).min(max);
         let (x, y) = (px(hull.left(), small[0]), px(hull.top(), small[1]));
@@ -442,12 +554,13 @@ impl Engine {
         }
         self.state.queue.submit([encoder.finish()]);
     }
-    /// The desktop as seen through the whole window. Blurring it is the most
-    /// expensive step, so the result is kept until something changes.
+    /// The desktop as seen through the whole window, for all of a picture with
+    /// this size in points. Blurring it is the most expensive step, so the
+    /// result is kept until something changes.
     pub fn paper(
         &mut self,
         ctx: &Context,
-        desktop: Vec<epaint::ClippedShape>,
+        (desktop, area): (TextureId, Vec2),
         key: u64,
         passes: usize,
         (look, tint, finish): (&Look, f32, Finish),
@@ -455,9 +568,17 @@ impl Engine {
         if let Some(p) = self.paper.as_ref().filter(|p| p.key == key) {
             return p.id;
         }
-        let window = ctx.screen_rect();
-        self.expose(ctx, desktop, (0, passes), &[window], look.tint);
-        let full = self.scenes[0].as_ref().map_or([1, 1], |s| s.size);
+        let whole = Rect::from_min_size(Pos2::ZERO, area);
+        let mut mesh = epaint::Mesh::with_texture(desktop);
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+        mesh.add_rect_with_uv(whole, uv, Color32::WHITE);
+        let shape = epaint::ClippedShape {
+            clip_rect: whole,
+            shape: Shape::mesh(mesh),
+        };
+        let own = self.scenes.len() - 1;
+        self.expose(ctx, area, vec![shape], (own, passes), &[whole], look.tint);
+        let full = self.scenes[own].as_ref().map_or([1, 1], |s| s.size);
         let size = full.map(|v| v.div_ceil(SCALE));
         let old = self.paper.take_if(|p| p.size != size);
         let (state, scenes) = (&self.state, &self.scenes);
@@ -474,8 +595,8 @@ impl Engine {
                 (id, view)
             }
         };
-        if let Some(scene) = &scenes[0] {
-            let sheet = Blob::pane(window.expand(40.), 0.).tint(tint);
+        if let Some(scene) = &scenes[own] {
+            let sheet = Blob::pane(whole.expand(40.), 0.).tint(tint);
             let small = SCALE as f32;
             let mut data = params(full, ctx.pixels_per_point(), &[sheet], look, finish);
             for v in &mut data.screen[..3] {
@@ -491,6 +612,7 @@ impl Engine {
             }
             state.queue.submit([encoder.finish()]);
         }
+        self.stamp.set(self.stamp.get() + 1);
         self.paper = Some(Paper {
             id,
             view,
@@ -509,18 +631,52 @@ impl Engine {
         };
         let blobs = &blobs[..blobs.len().min(SHAPES)];
         let data = params(scene.size, p.ctx().pixels_per_point(), blobs, look, finish);
-        let params = self.ready(scene, &data);
+        let frame = p.ctx().cumulative_frame_nr();
+        let turn = self.turns[look.level];
+        let mut panes = self.panes.borrow_mut();
+        panes.retain(|o| o.frame + 1 >= frame);
+        let same = |o: &&mut Pane| (o.level, o.turn, o.params) == (look.level, turn, data);
+        let screen = p.ctx().screen_rect();
+        let shape = match panes.iter_mut().find(same) {
+            Some(old) => {
+                old.frame = frame;
+                old.shape.clone()
+            }
+            None => {
+                let draw = Draw {
+                    pipeline: self.draw.clone(),
+                    params: self.ready(scene, &data),
+                };
+                let shape = Callback::new_paint_callback(screen, draw);
+                panes.push(Pane {
+                    level: look.level,
+                    turn,
+                    params: data,
+                    shape: shape.clone(),
+                    frame,
+                });
+                shape
+            }
+        };
         let hull = blobs.iter().fold(Rect::NOTHING, |a, b| a.union(b.rect));
         let hull = hull.expand(if look.shadow > 0. { 76. } else { 14. });
-        p.with_clip_rect(hull.intersect(p.clip_rect()))
-            .add(Callback::new_paint_callback(
-                p.ctx().screen_rect(),
-                Draw {
-                    pipeline: self.draw.clone(),
-                    params,
-                },
-            ));
+        p.with_clip_rect(hull.intersect(p.clip_rect())).add(shape);
     }
+}
+/// Rectangles that cover the same place. Two become one where that is not more
+/// work than drawing both.
+fn joined(all: impl Iterator<Item = Rect>) -> Vec<Rect> {
+    let mut out: Vec<Rect> = vec![];
+    for mut r in all {
+        while let Some(i) = out
+            .iter()
+            .position(|o| o.union(r).area() <= (o.area() + r.area()) * 1.1)
+        {
+            r = r.union(out.swap_remove(i))
+        }
+        out.push(r)
+    }
+    out
 }
 fn params(size: [u32; 2], scale: f32, blobs: &[Blob], look: &Look, finish: Finish) -> Params {
     let mut data = Params {
@@ -534,7 +690,7 @@ fn params(size: [u32; 2], scale: f32, blobs: &[Blob], look: &Look, finish: Finis
         tint: [0., 0., 0., look.rim],
         rects: [[0.; 4]; SHAPES],
         opts: [[0., 1., 0., 0.]; SHAPES],
-        more: [look.floor, look.least, look.goal, 0.],
+        more: [look.floor, look.least, look.goal, look.reach],
     };
     for (out, v) in data.tint.iter_mut().zip(&look.tint.to_array()[..3]) {
         *out = f32::from(*v) / 255.;
@@ -595,6 +751,19 @@ pub fn pour(p: &Painter, engine: Option<&Engine>, finish: Finish, blobs: &[Blob]
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn only_close_pieces_are_drawn_as_one() {
+        let r = |x: f32, w: f32| Rect::from_min_size(pos2(x, 0.), vec2(w, 100.));
+        assert_eq!(
+            joined([r(0., 100.), r(90., 100.)].into_iter()),
+            [r(0., 190.)]
+        );
+        assert_eq!(joined([r(0., 100.), r(300., 100.)].into_iter()).len(), 2);
+        // The third one closes the gap.
+        let all = [r(0., 100.), r(200., 100.), r(100., 100.)];
+        assert_eq!(joined(all.into_iter()), [r(0., 300.)]);
+    }
     #[test]
     fn wgsl_is_valid() {
         for source in [include_str!("glass.wgsl"), include_str!("blur.wgsl")] {

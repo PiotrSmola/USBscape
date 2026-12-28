@@ -42,6 +42,10 @@ pub struct Settings {
     pub clarity: u8,
     /// The user has chosen the clarity at the first start.
     pub welcomed: bool,
+    /// The tour was seen or skipped.
+    pub toured: bool,
+    /// The version whose changes the user knows.
+    pub seen: String,
     pub expert: bool,
     pub notifications: bool,
     pub prompt: bool,
@@ -57,6 +61,8 @@ impl Default for Settings {
             quality: Quality::Auto,
             clarity: 70,
             welcomed: false,
+            toured: false,
+            seen: String::new(),
             expert: false,
             notifications: true,
             prompt: false,
@@ -70,6 +76,9 @@ impl Default for Settings {
 pub struct Label {
     pub name: String,
     pub position: Option<[f32; 2]>,
+    /// The key of the port that a person joined with this one to one socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Record {
@@ -344,6 +353,7 @@ mod tests {
             &Label {
                 name: "przód".into(),
                 position: Some([0.3, 0.2]),
+                pair: Some("other".into()),
             },
         )
         .unwrap();
@@ -365,6 +375,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             [3, 2, 1]
         );
-        assert_eq!(db.labels().unwrap()["key"].name, "przód");
+        let label = db.labels().unwrap().remove("key").unwrap();
+        assert_eq!(
+            (&*label.name, label.pair.as_deref()),
+            ("przód", Some("other"))
+        );
     }
 }

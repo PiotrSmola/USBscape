@@ -39,8 +39,10 @@ jobs:
           New-Item -ItemType Directory dist
           Copy-Item target/release/usbscape.exe dist/USBscape.exe
           Copy-Item target/release/usbscape-cli.exe dist/
-          Copy-Item LICENSE,app/assets/OFL.txt,README.md dist/
-          Copy-Item -Recurse docs dist/
+          # By its path: plain bash can also be the one of WSL.
+          & "$env:ProgramFiles/Git/bin/bash.exe" packaging/readme.sh dist x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'readme.sh failed' }
+          Copy-Item CHANGELOG.md dist/
           $test = Start-Process -FilePath "$pwd/dist/USBscape.exe" -ArgumentList '--self-test' -Wait -PassThru
           if ($test.ExitCode -ne 0) { throw "USBscape self-test failed ($($test.ExitCode))" }
           $hash = (Get-FileHash dist/USBscape.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -76,6 +78,9 @@ jobs:
           $version = [regex]::Match((Get-Content -Raw Cargo.toml), 'version = "([^"]+)"').Groups[1].Value
           & $iscc "/DVersion=$version" installer/USBscape.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+          # An older one, only to test the update.
+          & $iscc /Q /DVersion=0.0.1 "/O$env:RUNNER_TEMP\old" installer/USBscape.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
           Get-ChildItem setup/*.exe | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)" | Set-Content -Encoding ascii setup/SHA256SUMS
@@ -92,16 +97,29 @@ jobs:
           $ui = Start-Process -FilePath "$pwd/dist/USBscape.exe" -ArgumentList '--smoke-ui' -PassThru
           if (!$ui.WaitForExit(60000)) { $ui.Kill(); throw 'Window startup timed out' }
           if ($ui.ExitCode -ne 0) { throw "Window startup failed ($($ui.ExitCode))" }
-      - name: Test silent installation and removal on the runner
+      - name: Test installation, update of a running copy and removal
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP 'USBscape'
           $installer = (Get-ChildItem setup/*.exe).FullName
           $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-          $setup = Start-Process $installer -ArgumentList "$flags /DIR=""$dest""" -Wait -PassThru
+          $old = Join-Path $env:RUNNER_TEMP 'old/USBscape-Setup-0.0.1-x64.exe'
+          $first = Start-Process $old -ArgumentList "$flags /DIR=""$dest""" -Wait -PassThru
+          if ($first.ExitCode -ne 0) { throw "First installation failed ($($first.ExitCode))" }
+          $app = Start-Process "$dest/USBscape.exe" -ArgumentList '--background' -PassThru
+          Start-Sleep 5
+          if ($app.HasExited) { throw 'The installed program did not stay in the tray' }
+          # -Wait would also wait for the program that a silent update starts again.
+          $setup = Start-Process $installer -ArgumentList "$flags /DIR=""$dest""" -PassThru
+          $null = $setup.Handle
+          if (!$setup.WaitForExit(120000)) { throw 'The update did not finish' }
           if ($setup.ExitCode -ne 0) { throw "Installation failed ($($setup.ExitCode))" }
           if ((Get-FileHash "$dest/USBscape.exe").Hash -ne (Get-FileHash dist/USBscape.exe).Hash) {
             throw 'The installed executable differs from the portable build'
           }
+          if (!$app.HasExited) { throw 'The update left the old copy running' }
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\USBscape_is1'
+          $version = [regex]::Match((Get-Content -Raw Cargo.toml), 'version = "([^"]+)"').Groups[1].Value
+          if ((Get-ItemProperty $key).DisplayVersion -ne $version) { throw 'The version was not updated' }
           $remove = Start-Process "$dest/unins000.exe" -ArgumentList $flags -Wait -PassThru
           if ($remove.ExitCode -ne 0 -or (Test-Path "$dest/USBscape.exe")) { throw 'Uninstall failed' }

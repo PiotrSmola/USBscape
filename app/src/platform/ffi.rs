@@ -1,5 +1,6 @@
 //! The tray icon lives in a native window with its own thread and message loop,
 //! so it works while no other window exists.
+use super::spot::{Spot, grow, layout};
 use crate::{Action, Mail, Msg, glass::Shot};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -25,6 +26,7 @@ use windows_sys::{
             Memory::{GetProcessHeap, HeapCompact},
             Power::*,
             Registry::*,
+            SystemInformation::GetSystemDirectoryW,
             Threading::{
                 CreateEventW, CreateMutexW, GetCurrentProcess, INFINITE, SetEvent,
                 SetProcessWorkingSetSize,
@@ -46,7 +48,7 @@ static LEVEL: AtomicU8 = AtomicU8::new(0);
 fn tray() -> HWND {
     TRAY.load(Relaxed) as HWND
 }
-fn wide(s: &str) -> Vec<u16> {
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 fn fill(out: &mut [u16], s: &str) {
@@ -74,7 +76,11 @@ pub fn wake() {
 /// Wait for a message with no window open. The event loop library keeps a
 /// hidden window on this thread, so broadcasts from other programs still have
 /// to be answered. Posted messages stay queued for the next real window.
-pub fn wait<T>(inbox: &Receiver<T>, limit: Option<Duration>) -> Result<T, RecvTimeoutError> {
+pub fn wait<T>(
+    _: &mut crate::pump::Events,
+    inbox: &Receiver<T>,
+    limit: Option<Duration>,
+) -> Result<T, RecvTimeoutError> {
     let end = limit.map(|d| Instant::now() + d);
     loop {
         match inbox.try_recv() {
@@ -195,89 +201,39 @@ pub fn manager() {
         );
     }
 }
-/// Screen rectangle of the panel or toast, and what part of it is visible.
-struct Spot {
-    window: RECT,
-    pane: RECT,
-    neck: Option<RECT>,
-    scale: f32,
+/// The properties of one device, the same window that Device Manager opens.
+pub fn properties(instance: &str) {
+    if instance.contains(['"', '\0']) {
+        return;
+    }
+    unsafe {
+        // The full path, so that no other file of this name can be started.
+        let mut dir = [0; 260];
+        let n = GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as _) as usize;
+        let Some(dir) = dir.get(..n).filter(|d| !d.is_empty()) else {
+            return;
+        };
+        let file = wide(&format!("{}\\rundll32.exe", String::from_utf16_lossy(dir)));
+        let what = wide(&format!(
+            "devmgr.dll,DeviceProperties_RunDLL /DeviceID \"{instance}\""
+        ));
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            file.as_ptr(),
+            what.as_ptr(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+/// The longest pause between two clicks that Windows takes for a double click.
+pub fn double_click() -> Duration {
+    Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
 }
 static SPOT: Mutex<Option<Spot>> = Mutex::new(None);
 static VIEW: AtomicIsize = AtomicIsize::new(0);
 
-fn grow(r: RECT, by: i32) -> RECT {
-    RECT {
-        left: r.left - by,
-        top: r.top - by,
-        right: r.right + by,
-        bottom: r.bottom + by,
-    }
-}
-fn both(a: RECT, b: RECT) -> RECT {
-    RECT {
-        left: a.left.min(b.left),
-        top: a.top.min(b.top),
-        right: a.right.max(b.right),
-        bottom: a.bottom.max(b.bottom),
-    }
-}
-fn cut(a: RECT, b: RECT) -> RECT {
-    RECT {
-        left: a.left.max(b.left),
-        top: a.top.max(b.top),
-        right: a.right.min(b.right),
-        bottom: a.bottom.min(b.bottom),
-    }
-}
-/// Next to the tray icon, inside the work area. `size` is in points.
-fn layout(icon: RECT, screen: RECT, work: RECT, scale: f32, size: [f32; 2], panel: bool) -> Spot {
-    let px = |v: f32| (v * scale).round() as i32;
-    let gap = px(12.);
-    let w = px(size[0]).min(work.right - work.left - 2 * gap);
-    let h = px(size[1]).min(work.bottom - work.top - 2 * gap);
-    let (cx, cy) = ((icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2);
-    let left = (cx - w * 3 / 4)
-        .min(work.right - gap - w)
-        .max(work.left + gap);
-    let top = (cy - h / 2).min(work.bottom - gap - h).max(work.top + gap);
-    let pane = RECT {
-        left,
-        top,
-        right: left + w,
-        bottom: top + h,
-    };
-    // With the icon in the overflow window or a side taskbar there is no neck.
-    let above = cy < work.top || cy >= work.bottom;
-    let inside = cx > left + px(50.) && cx < left + w - px(50.);
-    let neck = (panel && above && inside).then(|| {
-        let half = (icon.right - icon.left) / 2 + px(14.);
-        let column = RECT {
-            left: cx - half,
-            right: cx + half,
-            ..grow(icon, px(10.))
-        };
-        cut(
-            both(
-                column,
-                RECT {
-                    left: cx,
-                    top: cy,
-                    right: cx,
-                    bottom: pane.top.max(cy),
-                },
-            ),
-            screen,
-        )
-    });
-    let shadow = cut(grow(pane, px(24.)), work);
-    let window = neck.map_or(shadow, |n| both(shadow, n));
-    Spot {
-        window,
-        pane,
-        neck,
-        scale,
-    }
-}
 pub fn place(surface: crate::Surface) -> crate::Place {
     let panel = surface == crate::Surface::Panel;
     unsafe {
@@ -314,20 +270,7 @@ pub fn place(surface: crate::Surface) -> crate::Place {
         let scale = dpi.max(96) as f32 / 96.;
         let size = if panel { crate::PANEL } else { crate::TOAST };
         let spot = layout(icon, m.rcMonitor, m.rcWork, scale, size, panel && found);
-        let w = spot.window;
-        let points = |r: RECT| {
-            let v = |v: i32, from: i32| (v - from) as f32 / scale;
-            egui::Rect::from_min_max(
-                egui::pos2(v(r.left, w.left), v(r.top, w.top)),
-                egui::pos2(v(r.right, w.left), v(r.bottom, w.top)),
-            )
-        };
-        let place = crate::Place {
-            size: points(w).size(),
-            pane: points(spot.pane),
-            icon: spot.neck.map(|_| points(icon)),
-            behind: screenshot(w),
-        };
+        let place = spot.place(icon, screenshot(spot.window));
         if let Ok(mut s) = SPOT.lock() {
             *s = Some(spot)
         }
@@ -429,8 +372,8 @@ fn exclude(hwnd: HWND, on: bool) -> bool {
 }
 /// Follow what happens under the window while it is open. The window leaves
 /// itself out of screen captures, so the picture holds only what is below it.
-/// `calm` saves power with fewer pictures.
-pub fn live(on: bool, calm: bool, mail: &Mail) {
+/// Every picture costs a copy of that part of the screen, so `pace` limits them.
+pub fn live(on: bool, pace: crate::Pace, mail: &Mail) {
     let turn = WATCH.fetch_add(1, Relaxed) + 1;
     let view = VIEW.load(Relaxed);
     if view == 0 {
@@ -442,13 +385,16 @@ pub fn live(on: bool, calm: bool, mail: &Mail) {
         return;
     }
     let mail = mail.clone();
-    std::thread::spawn(move || watch(view as HWND as isize, turn, calm, mail));
+    std::thread::spawn(move || watch(view as HWND as isize, turn, pace, mail));
 }
-fn watch(view: isize, turn: u32, calm: bool, mail: Mail) {
-    const TICK: Duration = Duration::from_millis(30);
+fn watch(view: isize, turn: u32, pace: crate::Pace, mail: Mail) {
+    const TICK: Duration = Duration::from_millis(25);
     let hwnd = view as HWND;
-    let slowest = Duration::from_millis(if calm { 500 } else { 150 });
-    let quickest = if calm { TICK * 5 } else { TICK };
+    let (quickest, slowest) = match pace {
+        crate::Pace::Panel => (TICK * 2, Duration::from_millis(150)),
+        crate::Pace::Window => (TICK * 4, Duration::from_millis(200)),
+        crate::Pace::Calm => (TICK * 6, Duration::from_millis(500)),
+    };
     let (mut camera, mut last) = (None::<Camera>, Vec::<[u8; 4]>::new());
     let mut seen = [0; 2];
     let mut pause = quickest;
@@ -499,7 +445,8 @@ fn watch(view: isize, turn: u32, calm: bool, mail: Mail) {
         if seen == origin && last == pixels {
             pause = (pause * 3 / 2).min(slowest);
         } else {
-            pause = quickest;
+            // A moving window needs the next piece of the desktop soon.
+            pause = if seen == origin { quickest } else { TICK * 2 };
             seen = origin;
             last.clear();
             last.extend_from_slice(pixels);
@@ -569,7 +516,103 @@ unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     }
 }
 static TOAST: AtomicBool = AtomicBool::new(false);
-pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
+/// Whether the current window is still kept from the eyes, see `cover`.
+static COVERED: AtomicBool = AtomicBool::new(false);
+/// Which covering is current. The time limit of an older one means nothing.
+static COVER: AtomicU32 = AtomicU32::new(0);
+fn cloak(hwnd: HWND, on: bool) {
+    let on = i32::from(on);
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as _, (&raw const on).cast(), 4);
+    }
+}
+/// The window library shows a window after drawing it once, but the system may
+/// drop a picture that was drawn while the window was hidden. It would then
+/// appear empty for a moment. A cloaked window counts as shown and is composed
+/// like any other, only nobody sees it.
+fn cover(hwnd: HWND) {
+    let turn = COVER.fetch_add(1, Relaxed) + 1;
+    COVERED.store(true, Relaxed);
+    cloak(hwnd, true);
+    // Whatever goes wrong with drawing, the window must not stay out of sight.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        if COVER.load(Relaxed) == turn {
+            uncover()
+        }
+    });
+}
+pub fn covered() -> bool {
+    COVERED.load(Relaxed)
+}
+pub fn uncover() {
+    if COVERED.swap(false, Relaxed) {
+        // Wait until everything drawn so far is on its way to the screen.
+        unsafe { DwmFlush() };
+        cloak(VIEW.load(Relaxed) as HWND, false)
+    }
+}
+/// Move the panel to its place, or below all screens while it waits. A hidden
+/// window would not be drawn at all, one out there is.
+fn put(hwnd: HWND, r: RECT, away: bool) {
+    let top = if away {
+        unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN) + 200 }
+    } else {
+        r.top
+    };
+    // Moving to a screen with another scale makes winit resize the window, so
+    // the exact size is set again once it is there.
+    for _ in 0..2 {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                r.left,
+                top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+fn spot() -> Option<RECT> {
+    Some(SPOT.lock().ok()?.as_ref()?.window)
+}
+/// Take the panel away without destroying it.
+pub fn park() {
+    let hwnd = VIEW.load(Relaxed) as HWND;
+    WATCH.fetch_add(1, Relaxed);
+    COVER.fetch_add(1, Relaxed);
+    COVERED.store(false, Relaxed);
+    latest();
+    cloak(hwnd, true);
+    exclude(hwnd, false);
+    unsafe {
+        // Hiding it gives the keyboard back to the window from before.
+        ShowWindow(hwnd, SW_HIDE);
+        if let Some(r) = spot() {
+            put(hwnd, r, true)
+        }
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+/// Bring it to the place found last, still covered. False if its size changed.
+pub fn unpark() -> bool {
+    let hwnd = VIEW.load(Relaxed) as HWND;
+    let Some(r) = spot() else { return false };
+    let shape = || unsafe {
+        let mut r = zeroed::<RECT>();
+        GetWindowRect(hwnd, &mut r);
+        (r.right - r.left, r.bottom - r.top, GetDpiForWindow(hwnd))
+    };
+    let before = shape();
+    cover(hwnd);
+    put(hwnd, r, false);
+    pin(false);
+    before == shape()
+}
+pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface, parked: bool) {
     let Ok(handle) = cc.window_handle() else {
         return;
     };
@@ -578,6 +621,11 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
     };
     let hwnd = win.hwnd.get() as HWND;
     VIEW.store(win.hwnd.get(), Relaxed);
+    if parked {
+        cloak(hwnd, true)
+    } else {
+        cover(hwnd)
+    }
     unsafe {
         let flyout = surface != crate::Surface::Window;
         let corner = if flyout {
@@ -598,21 +646,8 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
         BEFORE.store(GetWindowLongPtrW(hwnd, GWLP_WNDPROC), Relaxed);
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, flyout_proc as *const () as isize);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-        let window = SPOT.lock().ok().and_then(|s| s.as_ref().map(|s| s.window));
-        let Some(r) = window else { return };
-        // Moving to a screen with another scale makes winit resize the window,
-        // so the exact size is set again once it is there.
-        for _ in 0..2 {
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOACTIVATE,
-            );
-        }
+        let Some(r) = spot() else { return };
+        put(hwnd, r, parked);
     }
     pin(false);
 }
@@ -620,6 +655,8 @@ pub fn style(cc: &eframe::CreationContext<'_>, surface: crate::Surface) {
 /// event loop running nobody would read that queue.
 pub fn close() {
     WATCH.fetch_add(1, Relaxed);
+    COVER.fetch_add(1, Relaxed);
+    COVERED.store(false, Relaxed);
     latest();
     let hwnd = VIEW.swap(0, Relaxed) as HWND;
     unsafe {
@@ -627,6 +664,29 @@ pub fn close() {
             DestroyWindow(hwnd);
         }
     }
+}
+/// The system has notifications of its own, but ours fit the panel.
+pub fn tell(_: &crate::Toast, _: &str) -> bool {
+    false
+}
+/// Whether the panel can wait out of sight, so that a click only shows it.
+pub fn parks() -> bool {
+    true
+}
+/// The real desktop never shows around our windows, only a picture of it.
+pub const SHEER: bool = false;
+/// The window library already tells.
+pub fn dark() -> Option<bool> {
+    None
+}
+/// Showing the panel already gives it the focus.
+pub fn seize() {}
+pub fn popup(view: egui::ViewportBuilder, _: &crate::Place) -> egui::ViewportBuilder {
+    view
+}
+/// Whether a panel can be put next to the icon.
+pub fn panels() -> bool {
+    true
 }
 pub fn accepts_toast() -> bool {
     let mut state = 0;
@@ -664,8 +724,64 @@ pub struct Gpu {
     setup: egui_wgpu::WgpuSetupExisting,
     lost: Arc<AtomicBool>,
 }
+/// Set by the driver when the device in use is gone.
+static GONE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// The graphics card was reset, so a waiting window cannot draw any more.
+pub fn lost() -> bool {
+    let gone = GONE.lock().ok();
+    gone.is_some_and(|g| g.as_ref().is_some_and(|g| g.load(Relaxed)))
+}
+/// Maker and model of the graphics card that the main screen is plugged into.
+fn screen_card() -> Option<(u32, u32)> {
+    (0..16).find_map(|i| unsafe {
+        let mut d = DISPLAY_DEVICEW {
+            cb: size_of::<DISPLAY_DEVICEW>() as _,
+            ..zeroed()
+        };
+        let main = EnumDisplayDevicesW(null(), i, &mut d, 0) != 0
+            && d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0;
+        main.then(|| card(&String::from_utf16_lossy(&d.DeviceID)))?
+    })
+}
+/// From a name like `PCI\VEN_10DE&DEV_2C05&SUBSYS_...`.
+fn card(id: &str) -> Option<(u32, u32)> {
+    let part = |name| {
+        let (_, rest) = id.split_once(name)?;
+        u32::from_str_radix(rest.get(..4)?, 16).ok()
+    };
+    Some((part("VEN_")?, part("DEV_")?))
+}
+/// How often the screen under the window shows a picture, in hertz.
+pub fn hertz() -> Option<u32> {
+    static LAST: Mutex<(isize, u32)> = Mutex::new((0, 0));
+    let hwnd = VIEW.load(Relaxed) as HWND;
+    if hwnd.is_null() {
+        return None;
+    }
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut last = LAST.lock().ok()?;
+        if last.0 != monitor as isize {
+            let mut m = zeroed::<MONITORINFOEXW>();
+            m.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as _;
+            let mut mode = DEVMODEW {
+                dmSize: size_of::<DEVMODEW>() as _,
+                ..zeroed()
+            };
+            let known = GetMonitorInfoW(monitor, (&raw mut m).cast()) != 0
+                && EnumDisplaySettingsW(m.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut mode) != 0;
+            *last = (
+                monitor as isize,
+                if known { mode.dmDisplayFrequency } else { 0 },
+            );
+        }
+        // 0 and 1 stand for the default of the hardware.
+        Some(last.1).filter(|v| *v > 1)
+    }
+}
 fn connect() -> Option<Gpu> {
     use egui_wgpu::wgpu::*;
+    let screen = screen_card();
     [
         (Backends::DX12, false),
         (Backends::VULKAN, false),
@@ -677,15 +793,22 @@ fn connect() -> Option<Gpu> {
             backends,
             ..Default::default()
         });
+        // On another card than the screen's every picture would have to be copied
+        // over. In a desktop computer that other one is also the weakest.
+        let near = instance.enumerate_adapters(backends).into_iter().find(|a| {
+            let i = a.get_info();
+            !software && screen == Some((i.vendor, i.device))
+        });
         pollster::block_on(async {
-            let adapter = instance
-                .request_adapter(&RequestAdapterOptions {
-                    power_preference: PowerPreference::LowPower,
-                    force_fallback_adapter: software,
-                    compatible_surface: None,
-                })
-                .await
-                .ok()?;
+            let options = RequestAdapterOptions {
+                power_preference: PowerPreference::LowPower,
+                force_fallback_adapter: software,
+                compatible_surface: None,
+            };
+            let adapter = match near {
+                Some(a) => a,
+                None => instance.request_adapter(&options).await.ok()?,
+            };
             let (device, queue) = adapter
                 .request_device(&DeviceDescriptor {
                     required_limits: Limits {
@@ -718,6 +841,9 @@ pub fn gpu(gpu: &mut Option<Gpu>) -> egui_wgpu::WgpuConfiguration {
         *gpu = connect()
     }
     let mut config = egui_wgpu::WgpuConfiguration::default();
+    if let Ok(mut gone) = GONE.lock() {
+        *gone = gpu.as_ref().map(|g| g.lost.clone())
+    }
     if let Some(g) = gpu {
         config.wgpu_setup = egui_wgpu::WgpuSetup::Existing(g.setup.clone())
     }
@@ -734,7 +860,7 @@ fn icon(op: u32) -> bool {
             ..zeroed()
         };
         fill(&mut item.szTip, "USBscape");
-        let mut data = crate::icon(LEVEL.load(Relaxed)).rgba;
+        let mut data = crate::icon(LEVEL.load(Relaxed), 32).rgba;
         for px in data.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
@@ -772,7 +898,7 @@ pub fn stop() {
         icon(NIM_DELETE);
     }
 }
-pub fn status(level: u8) {
+pub fn status(level: u8, _: impl FnOnce() -> Vec<crate::Line>) {
     if LEVEL.swap(level, Relaxed) != level && !tray().is_null() {
         icon(NIM_MODIFY);
     }
@@ -911,45 +1037,10 @@ pub fn start(mail: &Mail, settings: &storage::Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
-        RECT {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
     #[test]
-    fn panel_stays_on_screen_and_grows_from_the_icon() {
-        let screen = r(0, 0, 1920, 1080);
-        // Taskbar at the bottom, icon near the clock.
-        let icon = r(1700, 1036, 1724, 1076);
-        let s = layout(icon, screen, r(0, 0, 1920, 1032), 1., [720., 596.], true);
-        assert_eq!((s.pane.right, s.pane.bottom), (1892, 1020));
-        let n = s.neck.unwrap();
-        assert!(n.left < 1700 && n.right > 1724 && n.bottom == 1080);
-        assert!(s.window.bottom == 1080 && s.window.right <= 1920);
-        // Icon in the overflow window, above the taskbar.
-        let s = layout(
-            r(1700, 900, 1724, 940),
-            screen,
-            r(0, 0, 1920, 1032),
-            1.,
-            [720., 596.],
-            true,
-        );
-        assert!(s.neck.is_none());
-        // A small screen at 150%.
-        let small = r(0, 0, 1366, 768);
-        let work = r(0, 0, 1366, 708);
-        let s = layout(
-            r(1200, 710, 1236, 766),
-            small,
-            work,
-            1.5,
-            [720., 596.],
-            true,
-        );
-        assert!(s.pane.top >= 0 && s.pane.bottom <= 708 && s.pane.left >= 0);
+    fn the_name_of_a_card_tells_its_maker_and_model() {
+        let id = "PCI\\VEN_10DE&DEV_2C05&SUBSYS_53361462&REV_A1";
+        assert_eq!(card(id), Some((0x10DE, 0x2C05)));
+        assert_eq!(card("ROOT\\BasicDisplay"), None);
     }
 }

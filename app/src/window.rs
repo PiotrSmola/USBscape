@@ -50,6 +50,7 @@ impl App {
             rim: if self.pal.dark { 0.42 } else { 1. },
             level: usize::from(self.surface == Some(Surface::Window)),
             floor: 1e6,
+            reach: 1e6,
         }
     }
     pub fn pour(&self, p: &Painter, blobs: &[Blob], bezel: f32, join: f32) {
@@ -70,9 +71,12 @@ impl App {
     fn below(&self, ctx: &Context, r: Rect) -> Option<(TextureId, Rect)> {
         let b = self.behind.as_ref()?;
         let scale = ctx.pixels_per_point();
-        let at = ctx.input(|i| i.viewport().inner_rect);
-        let at = at.map_or(Vec2::ZERO, |w| {
-            let own = (w.min.to_vec2() * scale).round();
+        let corner = self.place.as_ref().and_then(|p| p.corner);
+        let corner = corner.or_else(|| {
+            let window = ctx.input(|i| i.viewport().inner_rect)?;
+            Some((window.min.to_vec2() * scale).round())
+        });
+        let at = corner.map_or(Vec2::ZERO, |own| {
             (vec2(b.origin[0] as f32, b.origin[1] as f32) - own) / scale
         });
         let size = b.size().map(|v| v as f32 / scale);
@@ -88,7 +92,7 @@ impl App {
         true
     }
     /// The paper of the full window, with the desktop shining through it.
-    fn sheer(&mut self, ctx: &Context, r: Rect) -> Option<TextureId> {
+    fn sheer(&mut self, ctx: &Context, r: Rect) -> Option<(TextureId, Rect)> {
         let finish = self.finish();
         let (id, area) = self.below(ctx, r).filter(|_| finish != Finish::Flat)?;
         let c = self.clarity();
@@ -119,7 +123,7 @@ impl App {
             LIGHT
         };
         let turn = self.behind.as_ref().map(|b| b.turn);
-        let floats = [area.min.x, area.min.y, r.width(), r.height(), c, tint];
+        let floats = [area.width(), area.height(), c, tint];
         let bits = floats.map(f32::to_bits);
         let scale = ctx.pixels_per_point().to_bits();
         let key = Id::new((
@@ -130,21 +134,19 @@ impl App {
             finish == Finish::Glass,
             look.tint,
         ));
-        let mut below = epaint::Mesh::with_texture(id);
-        below.add_rect_with_uv(area, WHOLE, Color32::WHITE);
-        let below = epaint::ClippedShape {
-            clip_rect: r,
-            shape: Shape::mesh(below),
-        };
+        // The part of the picture that the window covers now.
+        let part = |p: Pos2| ((p - area.min) / area.size()).to_pos2();
+        let part = Rect::from_min_max(part(r.min), part(r.max));
         let how = (&look, tint, finish);
         let e = self.engine.as_mut()?;
-        Some(e.paper(ctx, vec![below], key.value(), passes, how))
+        let id = e.paper(ctx, (id, area.size()), key.value(), passes, how);
+        Some((id, part))
     }
     pub fn paper(&mut self, ui: &Ui, r: Rect) {
         let sheer = self.sheer(ui.ctx(), r);
         let p = ui.painter();
-        if let Some(id) = sheer {
-            p.image(id, r, WHOLE, Color32::WHITE);
+        if let Some((id, part)) = sheer {
+            p.image(id, r, part, Color32::WHITE);
         } else {
             p.rect_filled(r, 0, self.pal.paper);
         }
@@ -158,12 +160,13 @@ impl App {
     }
     /// The background again, over the page. Heights with how much covers there.
     pub fn strip(&self, ui: &Ui, r: Rect, ends: [(f32, f32); 3]) {
-        let id = ui
+        let sheer = ui
             .ctx()
-            .data(|d| d.get_temp::<Option<TextureId>>(Id::new("paper")));
-        let id = id.flatten();
-        let mut mesh = epaint::Mesh::with_texture(id.unwrap_or_default());
-        let c = if id.is_some() {
+            .data(|d| d.get_temp::<Option<(TextureId, Rect)>>(Id::new("paper")));
+        let sheer = sheer.flatten();
+        let id = sheer.map(|s| s.0).unwrap_or_default();
+        let mut mesh = epaint::Mesh::with_texture(id);
+        let c = if sheer.is_some() {
             Color32::WHITE
         } else {
             self.pal.paper
@@ -172,8 +175,8 @@ impl App {
             for x in [0., 1.] {
                 mesh.vertices.push(epaint::Vertex {
                     pos: r.min + vec2(r.width() * x, y),
-                    uv: match id {
-                        Some(_) => pos2(x, y / r.height()),
+                    uv: match sheer {
+                        Some((_, part)) => part.lerp_inside(vec2(x, y / r.height())),
                         None => epaint::WHITE_UV,
                     },
                     color: c.gamma_multiply(alpha),
@@ -209,7 +212,8 @@ impl App {
         if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             self.window_size = Some(r.size())
         }
-        let busy = self.bench.consent.is_some() || self.greeting();
+        self.guide();
+        let busy = self.bench.consent.is_some() || self.greeting() || self.guided();
         // Nothing under the consent sheet reacts, not even to the keyboard.
         let under = &mut ui.new_child(UiBuilder::new().max_rect(r));
         if busy {
@@ -235,7 +239,9 @@ impl App {
         match self.page {
             Page::Map => self.map_glass(under, r, busy),
             // The consent sheet needs the same scene as the lens on the chart.
-            Page::Bench if !busy => self.bench_glass(under, r, busy),
+            Page::Bench if !busy && self.bench.mode == Mode::Drive => {
+                self.bench_glass(under, r, busy)
+            }
             _ => {}
         }
         self.toolbar(under, r, &nav);
@@ -244,16 +250,21 @@ impl App {
         }
         if self.greeting() {
             self.greet(ui, r)
-        } else if busy {
+        } else if self.bench.consent.is_some() {
             self.consent(ui, r)
+        } else if self.news.is_some() {
+            self.news_view(ui, r)
+        } else if self.tour.is_some() {
+            self.tour_view(ui, r, &nav.pages.map(|(page, _, area)| (page, area)))
         }
+        self.caption(ui, r);
     }
     /// Where the page names are, and where the plug is on its way.
     fn nav(&self, ui: &Ui, r: Rect) -> Nav {
         let (l, ctx) = (self.lang, ui.ctx());
         let names = [
             (Page::Map, l.t("Map", "Mapa")),
-            (Page::Bench, l.t("Speed test", "Test prędkości")),
+            (Page::Bench, l.t("Tests", "Testy")),
             (Page::History, l.t("History", "Historia")),
             (Page::Settings, l.t("Settings", "Ustawienia")),
         ];
@@ -353,45 +364,8 @@ impl App {
             let c = if on { pal.ink } else { pal.sub };
             centered(&p, area.center(), name, 14.5, on, c);
         }
-        let mut end = r.right() - 8.;
-        if cfg!(windows) {
-            let buttons = [
-                (Icon::Close, l.t("Close", "Zamknij")),
-                (Icon::Maximize, l.t("Maximize", "Maksymalizuj")),
-                (Icon::Minimize, l.t("Minimize", "Minimalizuj")),
-            ];
-            for (icon, name) in buttons {
-                let area = rect(end - 44., 12., 44., 40.);
-                let res = hit(ui, ("caption", name), area, name);
-                let mut c = pal.ink;
-                if res.hovered() {
-                    let close = icon == Icon::Close;
-                    let bg = if close {
-                        Color32::from_rgb(196, 43, 28)
-                    } else {
-                        pal.hover
-                    };
-                    p.rect_filled(area.shrink(3.), 10, bg);
-                    if close {
-                        c = Color32::WHITE
-                    }
-                }
-                draw(&p, icon, area.center(), 16., 1.9, c);
-                if res.clicked() {
-                    match icon {
-                        Icon::Minimize => ctx.send_viewport_cmd(Cmd::Minimized(true)),
-                        Icon::Maximize => ctx.send_viewport_cmd(Cmd::Maximized(!maximized)),
-                        _ if self.tray => self.want = None,
-                        _ => self.leave(),
-                    }
-                    ctx.request_repaint();
-                }
-                end -= 44.;
-            }
-            if !maximized {
-                self.edges(ui, r)
-            }
-        }
+        // The window buttons come last, over everything.
+        let end = r.right() - if cfg!(windows) { 140. } else { 8. };
         let wide = (end - nav.end - 30.).clamp(120., 230.);
         let well = rect(end - 12. - wide, 15., wide, 34.);
         p.rect_filled(well, 9, pal.hover);
@@ -418,6 +392,61 @@ impl App {
             let s = l.t("Sample data", "Dane przykładowe");
             right(&p, pos2(well.left() - 20., 32.), s, 12., true, pal.warn);
         }
+    }
+    /// Window buttons and edges. They work even while a sheet is open.
+    fn caption(&mut self, ui: &Ui, r: Rect) {
+        if !cfg!(windows) {
+            return;
+        }
+        let (l, pal, ctx) = (self.lang, self.pal, ui.ctx().clone());
+        let p = ui.painter().clone();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let mut end = r.right() - 8.;
+        let buttons = [
+            (Icon::Close, l.t("Close", "Zamknij")),
+            (Icon::Maximize, l.t("Maximize", "Maksymalizuj")),
+            (Icon::Minimize, l.t("Minimize", "Minimalizuj")),
+        ];
+        for (icon, name) in buttons {
+            let area = rect(end - 44., 12., 44., 40.);
+            let res = hit(ui, ("caption", name), area, name);
+            let mut c = pal.ink;
+            if res.hovered() {
+                let close = icon == Icon::Close;
+                let bg = if close {
+                    Color32::from_rgb(196, 43, 28)
+                } else {
+                    pal.hover
+                };
+                p.rect_filled(area.shrink(3.), 10, bg);
+                if close {
+                    c = Color32::WHITE
+                }
+            }
+            draw(&p, icon, area.center(), 16., 1.9, c);
+            if res.clicked() {
+                match icon {
+                    Icon::Minimize => ctx.send_viewport_cmd(Cmd::Minimized(true)),
+                    Icon::Maximize => ctx.send_viewport_cmd(Cmd::Maximized(!maximized)),
+                    _ if self.tray => self.want = None,
+                    _ => self.leave(),
+                }
+                ctx.request_repaint();
+            }
+            end -= 44.;
+        }
+        if !maximized {
+            self.edges(ui, r)
+        }
+    }
+    /// Keeps clicks from what lies under a sheet. Its top still moves the window.
+    pub fn veil(&self, ui: &Ui, r: Rect) -> Response {
+        let res = ui.interact(r, Id::new("veil"), Sense::click_and_drag());
+        let from = ui.input(|i| i.pointer.press_origin());
+        if cfg!(windows) && res.drag_started() && from.is_some_and(|m| m.y < 72.) {
+            ui.ctx().send_viewport_cmd(Cmd::StartDrag)
+        }
+        res
     }
     /// Resize handles, because the window has no system frame.
     fn edges(&self, ui: &Ui, r: Rect) {
@@ -534,11 +563,11 @@ impl App {
     fn greet(&mut self, ui: &mut Ui, r: Rect) {
         let (l, pal) = (self.lang, self.pal);
         let p = ui.painter().clone();
-        ui.interact(r, Id::new("veil"), Sense::click_and_drag());
+        self.veil(ui, r);
         let sheet = Rect::from_center_size(r.center(), vec2(480., 312.));
-        self.capture(ui, 2, &[sheet]);
+        self.capture(ui, glass::SHEET, &[sheet]);
         let look = Look {
-            level: 2,
+            level: glass::SHEET,
             ..self.look(22., 1.)
         };
         let blobs = [Blob::pane(sheet, 18.)];
@@ -578,7 +607,7 @@ impl App {
             return;
         };
         let p = ui.painter().clone();
-        ui.interact(r, Id::new("veil"), Sense::click_and_drag());
+        self.veil(ui, r);
         p.rect_filled(
             r,
             0,
@@ -599,9 +628,9 @@ impl App {
         };
         let size = vec2(460., if raw { 330. } else { 300. });
         let sheet = Rect::from_center_size(r.center(), size);
-        self.capture(ui, 2, &[sheet]);
+        self.capture(ui, glass::SHEET, &[sheet]);
         let look = Look {
-            level: 2,
+            level: glass::SHEET,
             ..self.look(22., 1.)
         };
         let blob = Blob::pane(sheet, 18.).tint(2.);

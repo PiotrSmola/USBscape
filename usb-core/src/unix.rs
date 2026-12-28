@@ -12,11 +12,21 @@ mod os;
 #[path = "macos.rs"]
 mod os;
 
+#[derive(Default)]
 struct Block {
+    /// The USB device it belongs to.
     owner: String,
     disk: String,
+    /// The number by which `health` finds it.
+    number: Option<u32>,
     mounts: Vec<Volume>,
+    /// Partitions that are not mounted.
+    parts: Vec<Partition>,
     protected: bool,
+    /// No medium inside, as in a reader without a card.
+    empty: bool,
+    /// A card in a slot of the computer, which has no owner.
+    card: Option<sd::Slot>,
 }
 fn speed(s: Option<nusb::Speed>) -> Speed {
     match s {
@@ -87,8 +97,10 @@ fn info(d: &DeviceInfo, blocks: &[Block]) -> Device {
         .iter()
         .filter(|b| !owner.is_empty() && b.owner == owner)
     {
-        id.disks.extend(b.mounts.iter().map(|m| m.disk));
+        id.disks.extend(b.number);
         id.volumes.extend(b.mounts.iter().cloned());
+        id.parts.extend(b.parts.iter().cloned());
+        id.empty.extend(b.empty.then(|| b.disk.clone()));
     }
     dev.id = id;
     dev
@@ -195,7 +207,21 @@ pub fn capture() -> Capture {
     out.native = os::pair_buses(roots.into_values().collect());
     out.native.sort_by(|a, b| a.path.cmp(&b.path));
     out.native.extend(thunderbolt::build(os::routers()));
+    let cards = blocks.into_iter().filter_map(|b| {
+        let slot = b.card?;
+        Some(sd::Slot {
+            disks: b.number.into_iter().collect(),
+            volumes: b.mounts,
+            parts: b.parts,
+            ..slot
+        })
+    });
+    out.native.extend(sd::build(cards.collect()));
     out
+}
+/// Changes when a card comes or goes. No USB event tells about that.
+pub fn media(_: &[String]) -> Vec<String> {
+    os::media()
 }
 /// Programs that keep a file or folder on the mounted volume open.
 pub fn holders(drive: &str) -> Vec<String> {
@@ -209,6 +235,15 @@ pub fn details(port: &Port) -> Result<Details, u32> {
         .as_ref()
         .and_then(|d| d.id.facts.clone())
         .ok_or(1)
+}
+/// What a disk tells about its condition. Asking needs an administrator.
+pub fn health(disk: u32, vid: u16, pid: u16) -> Result<Health, Cause> {
+    os::health(disk, vid, pid)
+}
+/// Free and total bytes.
+pub fn free_space(drive: &str) -> Option<[u64; 2]> {
+    let stats = fs2::statvfs(drive).ok()?;
+    Some([stats.available_space(), stats.total_space()])
 }
 pub fn volume_info(drive: &str) -> io::Result<Volume> {
     os::blocks()?
@@ -230,7 +265,26 @@ pub fn eject(instance: &str) -> io::Result<()> {
     if b.protected || b.mounts.is_empty() || blocks.next().is_some() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    os::eject(&b)
+    os::eject(&b, false)
+}
+/// Let go of a card and leave its reader alone.
+pub fn eject_card(drives: &[String]) -> io::Result<()> {
+    let mut found = false;
+    for b in os::blocks()? {
+        if !b.mounts.iter().any(|m| drives.contains(&m.drive)) {
+            continue;
+        }
+        if b.protected {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        os::eject(&b, true)?;
+        found = true;
+    }
+    if found {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::NotFound.into())
+    }
 }
 pub fn watch(tx: Sender<()>) -> Option<()> {
     let mut changes = nusb::watch_devices().ok()?;
@@ -285,6 +339,8 @@ mod tests {
     }
     #[test]
     fn system_is_never_an_eligible_target() {
+        assert!(free_space("/").is_some_and(|v| v[0] <= v[1]));
+        assert!(free_space("/no/such/drive").is_none());
         assert!(!volume_info("/").is_ok_and(|v| !v.system))
     }
 }

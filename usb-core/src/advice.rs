@@ -19,6 +19,8 @@ pub enum Advice {
     },
     /// The socket is fast enough. Suspect the cable, adapter or contact.
     Cable { port: String },
+    /// Nobody knows whether the socket is fast. Cable first, then another one.
+    Unsure { port: String },
     /// Slower than the device can do and no better socket is known.
     NoFasterPort { port: String },
     /// A bus-powered hub promises more current than it can take in.
@@ -35,7 +37,7 @@ impl Advice {
     pub fn subject(&self) -> &str {
         match self {
             Self::Move { from, .. } | Self::Swap { from, .. } | Self::Power { from, .. } => from,
-            Self::Cable { port } | Self::NoFasterPort { port } => port,
+            Self::Cable { port } | Self::Unsure { port } | Self::NoFasterPort { port } => port,
         }
     }
     /// Socket worth highlighting on the map.
@@ -93,6 +95,11 @@ impl Snapshot {
             }
             if port.usb3 {
                 out.push(Advice::Cable { port: from });
+                continue;
+            }
+            // The free fast "port" could be the very same socket.
+            if port.unpaired {
+                out.push(Advice::Unsure { port: from });
                 continue;
             }
             let speed = d.max_speed.min(Speed::Super);
@@ -241,6 +248,27 @@ mod tests {
             port("free", true, None),
         ]);
         assert_eq!(a, [Advice::Cable { port: "a".into() }]);
+    }
+    #[test]
+    fn a_socket_without_a_known_twin_is_not_blamed() {
+        let mut slow = port("a", false, device(High, Plus));
+        slow.unpaired = true;
+        let a = plan(vec![port("maybe a", true, None), slow]);
+        assert_eq!(a, [Advice::Unsure { port: "a".into() }]);
+    }
+    #[test]
+    fn a_hub_is_slow_only_for_fast_devices() {
+        let hub = |inside| {
+            let mut d = device(High, Super);
+            d.as_mut().unwrap().hub = Some(Hub {
+                ports: vec![port("in", false, inside)],
+                ..Default::default()
+            });
+            plan(vec![port("hub", false, d), port("free", true, None)])
+        };
+        assert_eq!(hub(None), []);
+        assert_eq!(hub(device(Full, Full)), []);
+        assert_eq!(hub(device(High, Super))[0].subject(), "hub");
     }
     #[test]
     fn never_point_at_internal_failed_or_different_sockets() {

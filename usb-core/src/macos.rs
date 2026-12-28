@@ -71,6 +71,33 @@ fn collect_media(node: &Value, parent: u64, map: &mut HashMap<String, u64>) {
         collect_media(child, loc, map)
     }
 }
+/// Partitions that no mounted volume lies on.
+fn unopened(disk: &Value, opened: &[String]) -> Vec<Partition> {
+    let kind = |v: &Value| match string(v, "Content") {
+        "Apple_APFS" => "APFS",
+        "Apple_HFS" | "Apple_HFSX" => "HFS+",
+        "Windows_NTFS" => "NTFS",
+        "Windows_FAT_32" | "DOS_FAT_32" => "FAT32",
+        "Windows_FAT_16" | "DOS_FAT_16" => "FAT16",
+        "EFI" => "EFI",
+        "Linux_Swap" | "Linux Swap" => "swap",
+        "Linux_LVM" => "LVM",
+        s if s.starts_with("Linux") => "Linux",
+        // diskutil knows some kinds only by their number.
+        s if s.starts_with("0FC63DAF") => "Linux",
+        s if s.starts_with("CA7D7CCB") => "LUKS",
+        _ => "",
+    };
+    children(disk, "Partitions")
+        .filter(|p| string(p, "MountPoint").is_empty())
+        .filter(|p| !opened.iter().any(|o| o == string(p, "DeviceIdentifier")))
+        .map(|p| Partition {
+            fs: kind(p).into(),
+            size: number(p, "Size").unwrap_or(0),
+            label: string(p, "VolumeName").into(),
+        })
+        .collect()
+}
 pub(super) fn blocks() -> io::Result<Vec<Block>> {
     let tree = query(
         "/usr/sbin/ioreg",
@@ -80,10 +107,8 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
     for node in tree.as_array().into_iter().flatten() {
         collect_media(node, 0, &mut locations)
     }
-    if locations.is_empty() {
-        return Ok(vec![]);
-    }
     let mut result = HashMap::new();
+    let mut opened = Vec::new();
     for entry in std::fs::read_dir("/Volumes")?.flatten() {
         let path = entry.path();
         if path.is_symlink() || !path.is_dir() {
@@ -93,8 +118,10 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
         let Ok(d) = query("/usr/sbin/diskutil", &["info", "-plist", mount]) else {
             continue;
         };
+        // The slot of the computer itself, which is a part of its inside.
+        let slot = string(&d, "BusProtocol") == "Secure Digital";
         if string(&d, "MountPoint") != mount
-            || get(&d, "Internal").and_then(Value::as_boolean) != Some(false)
+            || !slot && get(&d, "Internal").and_then(Value::as_boolean) != Some(false)
         {
             continue;
         }
@@ -112,19 +139,28 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             continue;
         };
         let name = format!("disk{disk}");
-        let Some(loc) = locations.get(&name).or_else(|| locations.get(part)) else {
-            continue;
+        let loc = match locations.get(&name).or_else(|| locations.get(part)) {
+            Some(loc) => loc.to_string(),
+            None if slot => String::new(),
+            None => continue,
         };
+        opened.push(part.to_owned());
         let uuid = string(&d, "VolumeUUID");
         if uuid.is_empty() {
             continue;
         }
         let stats = fs2::statvfs(&path)?;
         let b = result.entry(name.clone()).or_insert_with(|| Block {
-            owner: loc.to_string(),
+            card: slot.then(|| sd::Slot {
+                instance: format!("SD-{uuid}"),
+                name: string(&d, "MediaName").into(),
+                size: number(&d, "TotalSize").unwrap_or(0),
+                ..Default::default()
+            }),
+            owner: loc.clone(),
+            number: Some(disk),
             disk: name,
-            mounts: vec![],
-            protected: false,
+            ..Default::default()
         });
         b.mounts.push(Volume {
             drive: mount.into(),
@@ -145,9 +181,42 @@ pub(super) fn blocks() -> io::Result<Vec<Block>> {
             system: false,
         });
     }
+    let args = ["list", "-plist", "external", "physical"];
+    let list = (!locations.is_empty()).then(|| query("/usr/sbin/diskutil", &args));
+    for disk in list
+        .iter()
+        .flatten()
+        .flat_map(|l| children(l, "AllDisksAndPartitions"))
+    {
+        let name = string(disk, "DeviceIdentifier").to_owned();
+        let parts = unopened(disk, &opened);
+        let Some(loc) = locations.get(&name).filter(|_| !parts.is_empty()) else {
+            continue;
+        };
+        let b = result.entry(name.clone()).or_insert_with(|| Block {
+            owner: loc.to_string(),
+            number: name.strip_prefix("disk").and_then(|n| n.parse().ok()),
+            disk: name,
+            ..Default::default()
+        });
+        b.parts = parts
+    }
     Ok(result.into_values().collect())
 }
-pub(super) fn eject(b: &Block) -> io::Result<()> {
+/// Volumes appear in one folder, whatever they come from.
+pub(super) fn media() -> Vec<String> {
+    let entries = std::fs::read_dir("/Volumes")
+        .into_iter()
+        .flatten()
+        .flatten();
+    let mut all: Vec<_> = entries
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all
+}
+/// The same command takes a card out of a reader and a stick out of a port.
+pub(super) fn eject(b: &Block, _: bool) -> io::Result<()> {
     if Command::new("/usr/sbin/diskutil")
         .args(["eject", &b.disk])
         .status()?
@@ -157,4 +226,28 @@ pub(super) fn eject(b: &Block) -> io::Result<()> {
     } else {
         Err(io::Error::other("diskutil eject"))
     }
+}
+/// macOS passes no questions on to USB disks. What it knows by itself is
+/// whether the disk expects to fail, and that only for few of them.
+pub(super) fn health(disk: u32, _: u16, _: u16) -> Result<Health, Cause> {
+    let args = ["info", "-plist", &format!("disk{disk}")];
+    let d = query("/usr/sbin/diskutil", &args).map_err(|e| Cause::System(e.to_string()))?;
+    let is = |key: &str| get(&d, key).and_then(Value::as_boolean) == Some(true);
+    if string(&d, "DeviceIdentifier").is_empty() {
+        return Err(Cause::Gone);
+    }
+    if is("RemovableMedia") {
+        return Err(Cause::Stick);
+    }
+    let failing = match string(&d, "SMARTStatus") {
+        "Verified" => false,
+        "Failing" | "About to Fail" => true,
+        _ => return Err(Cause::Silent),
+    };
+    Ok(Health {
+        model: string(&d, "MediaName").into(),
+        turns: is("SolidState").then_some(1),
+        failing: Some(failing),
+        ..Default::default()
+    })
 }

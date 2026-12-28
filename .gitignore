@@ -1,4 +1,6 @@
 /target/
+/dist/
+/setup/
 *.redb
 /usbscape-*.json
 /USBscape-test/

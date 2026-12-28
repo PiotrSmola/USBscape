@@ -1,23 +1,40 @@
 //! The USB tree in a terminal, on the same core as the app. Read-only.
 use std::io::{self, Write};
-use usb_core::{Advice, Capture, Hub, Port, Snapshot};
+use usb_core::{Advice, Capture, Cause, Device, Grade, Health, Hub, Port, Snapshot, Unit};
 
-const HELP: &str = "usbscape-cli [tree | drives | advice | json] [--replay FILE]
+const HELP: &str = "usbscape-cli [tree | drives | health | advice | json] [--replay FILE]
 
   tree     controllers, sockets and devices (default)
   drives   mounted USB volumes
+  health   what disks report about their condition (SMART), as an administrator
   advice   what to move where, and why
   json     raw capture, the same format as USBscape --record";
 
 fn socket(p: &Port) -> String {
-    format!("Port {}{}", p.number, if p.type_c { " USB-C" } else { "" })
+    if p.slot() {
+        return format!("Slot {}", p.number);
+    }
+    let kind = match (p.usb4, p.type_c) {
+        (true, _) => " USB4",
+        (_, true) => " USB-C",
+        _ => "",
+    };
+    format!("Port {}{kind}", p.number)
+}
+/// The speed of a link, or what is known in its place.
+fn link(d: &Device) -> String {
+    match &d.id.card {
+        Some(c) => format!("{} {}", c.kind, c.class).trim_end().into(),
+        None if d.empty() => format!("{}  no card", d.speed.label()),
+        None => d.speed.label().into(),
+    }
 }
 fn tree(out: &mut impl Write, hub: &Hub, indent: usize) -> io::Result<()> {
     for p in &hub.ports {
         write!(out, "{:indent$}{:<14}", "", socket(p))?;
         match (&p.device, p.error) {
             (Some(d), _) => {
-                write!(out, "{}  {}", d.id.name, d.speed.label())?;
+                write!(out, "{}  {}", d.id.name, link(d))?;
                 if d.limited() {
                     write!(out, "  (can do {})", d.max_speed.label())?;
                 }
@@ -50,6 +67,69 @@ fn place(s: &Snapshot, key: &str) -> String {
         },
     )
 }
+fn health(out: &mut impl Write, s: &Snapshot) -> io::Result<()> {
+    let mut any = false;
+    for d in s.ports().iter().filter_map(|p| p.device.as_ref()) {
+        let mut disks = d.id.disks.clone();
+        disks.sort_unstable();
+        disks.dedup();
+        for n in disks {
+            any = true;
+            write!(out, "{}  [{}]  ", d.id.name, d.hardware_id())?;
+            match usb_core::health(n, d.vid, d.pid) {
+                Ok(h) => condition(out, &h)?,
+                Err(e) => writeln!(out, "{}", refusal(&e))?,
+            }
+        }
+    }
+    if !any {
+        writeln!(out, "No USB disk found.")?;
+    }
+    Ok(())
+}
+fn refusal(e: &Cause) -> String {
+    match e {
+        Cause::Stick => "sticks and cards keep no record of their condition",
+        Cause::Rights if cfg!(windows) => "run this in a terminal opened as an administrator",
+        Cause::Rights => "run this with sudo",
+        Cause::Refused => "refused",
+        Cause::Silent => "the USB chip does not pass the question on",
+        Cause::Off => "SMART is turned off in this disk",
+        Cause::Gone => "unplugged",
+        Cause::System(s) => s,
+    }
+    .into()
+}
+fn condition(out: &mut impl Write, h: &Health) -> io::Result<()> {
+    let grade = match h.grade() {
+        Grade::Good => "good",
+        Grade::Caution => "needs attention",
+        Grade::Bad => "failing, copy your files",
+    };
+    writeln!(out, "{grade}")?;
+    writeln!(out, "  {}  {}  {}", h.model, h.firmware, h.serial)?;
+    if let Some(n) = h.life {
+        writeln!(out, "  {n}% of its life left")?;
+    }
+    for r in h.reasons() {
+        writeln!(out, "  ! {r:?}")?;
+    }
+    for a in &h.attributes {
+        let name = usb_core::attribute(a.id, h.nvme)[0];
+        write!(out, "  {:02X}  {name:<34}", a.id)?;
+        if !h.nvme {
+            write!(out, "{:>4}{:>4}{:>4}  ", a.now, a.worst, a.limit)?;
+        }
+        match h.measure(a) {
+            (n, Unit::Count) => writeln!(out, "{n}"),
+            (n, Unit::Percent) => writeln!(out, "{n}%"),
+            (n, Unit::Celsius) => writeln!(out, "{n} °C"),
+            (n, Unit::Minutes) => writeln!(out, "{n} min"),
+            (n, Unit::Bytes) => writeln!(out, "{:.2} TB", n as f64 / 1e12),
+        }?;
+    }
+    Ok(())
+}
 fn advice(out: &mut impl Write, s: &Snapshot) -> io::Result<()> {
     let list = s.advice(|k| {
         let facts = s.find(k)?.device.as_ref()?.id.facts.clone();
@@ -75,6 +155,9 @@ fn advice(out: &mut impl Write, s: &Snapshot) -> io::Result<()> {
             Advice::Cable { .. } => {
                 writeln!(out, "{who}: the port is fast enough, try another cable")
             }
+            Advice::Unsure { .. } => {
+                writeln!(out, "{who}: try another cable first, then another port")
+            }
             Advice::NoFasterPort { .. } => writeln!(out, "{who}: no faster free port found"),
             Advice::Power {
                 used, budget, hub, ..
@@ -97,10 +180,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{HELP}");
                 return Ok(());
             }
-            "tree" | "drives" | "advice" | "json" if command.is_none() => command = Some(a),
+            "tree" | "drives" | "health" | "advice" | "json" if command.is_none() => {
+                command = Some(a)
+            }
             _ => return Err(format!("unknown argument {a}\n\n{HELP}").into()),
         }
     }
+    let recorded = replay.is_some();
     let capture: Capture = match replay {
         Some(path) => serde_json::from_reader(io::BufReader::new(std::fs::File::open(path)?))?,
         None => usb_core::capture(),
@@ -118,17 +204,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "drives" => {
             for (p, d, v) in s.volumes() {
                 let (free, total) = (v.free as f64 / 1e9, v.total as f64 / 1e9);
+                let used = 100. - 100. * free / total.max(0.001);
                 writeln!(
                     out,
-                    "{}  {}  {}  {free:.1} of {total:.1} GB free  {}  {}",
+                    "{}  {}  {}  {free:.1} of {total:.1} GB free, {used:.0}% used  {}  {}",
                     v.drive,
                     d.id.name,
                     v.fs,
-                    d.speed.label(),
+                    link(d),
                     socket(p)
                 )?;
             }
+            for (p, d) in s
+                .ports()
+                .iter()
+                .filter_map(|p| Some((p, p.device.as_ref()?)))
+            {
+                for part in &d.id.parts {
+                    let fs = if part.fs.is_empty() { "?" } else { &part.fs };
+                    let size = part.size as f64 / 1e9;
+                    writeln!(
+                        out,
+                        "-  {}  {fs}  {size:.1} GB, not opened  {}",
+                        d.id.name,
+                        socket(p)
+                    )?;
+                }
+            }
         }
+        // A recording has no disks to ask.
+        "health" if recorded => return Err("health needs the real disks, not a file".into()),
+        "health" => health(&mut out, &s)?,
         "advice" => advice(&mut out, &s)?,
         _ => {
             for h in &s.roots {

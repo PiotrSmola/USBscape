@@ -5,7 +5,7 @@ use egui::*;
 impl App {
     /// What the desktop behind the window costs.
     pub fn clarity_note(&self, p: &Painter, at: Pos2, w: f32) -> f32 {
-        if !cfg!(windows) && !self.demo {
+        if !cfg!(any(windows, test)) {
             return 0.;
         }
         let s = self.lang.t(
@@ -107,8 +107,7 @@ impl App {
                 y += 26.;
                 group(&mut y, l.t("Background", "Praca w tle"));
                 let at = line(&mut y, l.t("Behaviour", "Zachowanie"));
-                let s = l.t("Start with Windows", "Uruchamiaj z systemem");
-                toggle(ui, at, &mut self.settings.autostart, s, pal);
+                toggle(ui, at, &mut self.settings.autostart, l.starts(), pal);
                 y += 34.;
                 let at = pos2(x, at.y + 34.);
                 let s = l.t(
@@ -123,12 +122,15 @@ impl App {
                     "Proponuj test po wpięciu nośnika",
                 );
                 toggle(ui, at, &mut self.settings.prompt, s, pal);
-                let at = line(&mut y, l.t("Shortcut", "Skrót panelu"));
-                let w = text(&p, at, "Win + Shift +", 13.5, false, pal.ink);
-                let area = rect(at.x + w + 10., at.y - 15., 26., 28.);
-                let mut key = self.settings.hotkey.clone();
-                field(ui, "shortcut", area, &mut key, "U", pal);
-                self.settings.hotkey = one_letter(&key, &self.settings.hotkey);
+                // Other systems let people give shortcuts to any program.
+                if cfg!(any(windows, test)) {
+                    let at = line(&mut y, l.t("Shortcut", "Skrót panelu"));
+                    let w = text(&p, at, "Win + Shift +", 13.5, false, pal.ink);
+                    let area = rect(at.x + w + 10., at.y - 15., 26., 28.);
+                    let mut key = self.settings.hotkey.clone();
+                    field(ui, "shortcut", area, &mut key, "U", pal);
+                    self.settings.hotkey = one_letter(&key, &self.settings.hotkey);
+                }
             }
             y += 26.;
             group(&mut y, l.t("Computer", "Komputer"));
@@ -156,6 +158,17 @@ impl App {
                 r.right() - x,
                 pal.sub,
             );
+            let at = line(&mut y, l.t("Help", "Pomoc"));
+            let s = l.t("Start the tour", "Włącz samouczek");
+            let res = link(ui, "tour", at, s, pal.brand);
+            if res.clicked() {
+                self.start_tour()
+            }
+            let at = pos2(res.rect.right() + 18., at.y);
+            let s = l.t("What's new", "Co nowego");
+            if link(ui, "news", at, s, pal.brand).clicked() {
+                self.all_news()
+            }
             let at = line(&mut y, l.t("Program", "Program"));
             let s = format!("USBscape {}", env!("CARGO_PKG_VERSION"));
             let w = text(&p, at, &s, 13.5, false, pal.ink);
@@ -208,7 +221,7 @@ impl App {
                 p.rect_filled(area, 10, pal.hover);
             }
             let at = Rect::from_center_size(c - vec2(0., 10.), vec2(46., 20.));
-            socket(&p, at, plugged, port.type_c, pal);
+            socket(&p, at, plugged, self.form(port), pal);
             let name = self.port_name(port);
             let g = galley(&p, &name, 12., port.device.is_some(), pal.ink, 128.);
             p.galley(c + vec2(g.size().x * -0.5, 6.), g, pal.ink);

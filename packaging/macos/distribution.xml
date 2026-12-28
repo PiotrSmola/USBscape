@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>USBscape</title>
+  <license file="LICENSE.txt"/>
+  <readme file="README.txt"/>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <domains enable_localSystem="true" enable_currentUserHome="true"/>
+  <volume-check><allowed-os-versions><os-version min="11.0"/></allowed-os-versions></volume-check>
+  <choices-outline><line choice="app"/></choices-outline>
+  <choice id="app" title="USBscape"><pkg-ref id="com.github.PiotrSmola.USBscape"/></choice>
+  <pkg-ref id="com.github.PiotrSmola.USBscape">USBscape-app.pkg</pkg-ref>
+</installer-gui-script>

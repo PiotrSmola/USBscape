@@ -1,0 +1,79 @@
+USBscape {version}
+================
+
+USBscape pokazuje, co jest podłączone do komputera, co działa wolniej,
+niż mogłoby, i czy winny jest port, czy kabel. Sprawdza też nośniki,
+kable, myszy, klawiatury, mikrofony i słuchawki oraz pokazuje, w jakim
+stanie są dyski USB.
+
+
+Pierwsze kroki
+--------------
+
+1. Uruchom USBscape. Krótki samouczek pokaże najważniejsze miejsca.
+2. Poszukaj na mapie koloru pomarańczowego. Oznacza urządzenia, które
+   działają wolniej, niż potrafią. Kliknij jedno i przeczytaj, co zrobić.
+3. Otwórz „Testy”, żeby zmierzyć nośnik lub kabel albo wypróbować mysz,
+   klawiaturę, mikrofon czy słuchawki.
+
+Po zamknięciu okna program zostaje przy zegarze, a na Macu na pasku menu.
+Kliknij tam jego ikonę, a otworzy się mały panel z urządzeniami. Żeby
+zakończyć program, kliknij ikonę prawym przyciskiem i wybierz „Zakończ”.
+GNOME pokazuje ikonę tylko z rozszerzeniem AppIndicator, które Ubuntu
+już ma.
+
+
+Warto wiedzieć
+--------------
+
+- Testy nośników zapisują tylko własny plik tymczasowy i kasują go na
+  końcu. Mimo to miej kopię ważnych plików.
+- Wykrywanie podróbek zapełnia wolne miejsce na nośniku. Na dużym może
+  to trwać godzinami.
+- Żeby odczytać stan dysku (SMART), system pyta o zgodę administratora.
+  Na dysku nic się nie zmienia. Pendrive'y i karty pamięci nie zapisują
+  swojego stanu.
+- Dźwięki testowe bywają głośne. Zaczynaj cicho, zwłaszcza w słuchawkach.
+- Nagrania z testu mikrofonu zostają w pamięci i znikają, gdy wyjdziesz
+  z testu.
+- USBscape nigdy nie łączy się z internetem. Ustawienia, nazwy portów
+  i historia zostają na tym komputerze.
+
+
+Aktualizacja
+------------
+
+Zainstaluj nową wersję na starej. Ustawienia, nazwy portów i historia
+zostaną.
+
+
+Usuwanie
+--------
+
+Windows:           Ustawienia, Aplikacje, USBscape, Odinstaluj
+Debian, Ubuntu:    sudo apt remove usbscape
+Fedora:            sudo dnf remove usbscape
+Inny Linux:        ./uninstall.sh w folderze z programem
+macOS:             wyłącz „Uruchamiaj z systemem” w ustawieniach
+                   i przenieś USBscape z Aplikacji do Kosza
+
+Ustawienia i historia zostają w tym folderze, dopóki go nie skasujesz:
+
+Windows:           %LOCALAPPDATA%\USBscape
+Linux:             ~/.local/share/USBscape
+macOS:             ~/Library/Application Support/USBscape
+
+
+Licencja i kod źródłowy
+-----------------------
+
+USBscape to wolne oprogramowanie o otwartym kodzie, na licencji GNU
+General Public License w wersji 3. Pełny tekst jest w pliku LICENSE.
+Na jej warunkach możesz programu używać, przekazywać go dalej i go
+zmieniać. Program nie jest objęty żadną gwarancją.
+
+Kod źródłowy, wszystkie wersje i miejsce na zgłoszenia błędów:
+https://github.com/PiotrSmola/ProjektBezNazwy2
+
+Czcionka Inter jest na licencji SIL Open Font License, zobacz OFL.txt.
+Licencje pozostałych części są w pliku THIRD-PARTY.txt.

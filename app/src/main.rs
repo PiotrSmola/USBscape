@@ -1,20 +1,26 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod art;
+mod audio;
 mod bench;
 mod cable;
 mod demo;
 mod export;
+mod gear;
 mod glass;
+mod health;
 mod history;
 mod icons;
+mod input;
 mod inspector;
 mod map;
 mod panel;
 mod platform;
+mod pump;
 mod settings;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod tour;
 mod widgets;
 mod window;
 mod words;
@@ -37,7 +43,7 @@ use std::{
 use storage::{Cable, Change, Label, Quality, Record, Settings, Store, Theme};
 use theme::Palette;
 use usb_core::{Advice, Capture, Details, Snapshot, Volume};
-use worker::{Mail, Msg, Request};
+use worker::{Eject, Mail, Msg, Request};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 enum Page {
@@ -53,6 +59,20 @@ enum Surface {
     Window,
     Panel,
     Toast,
+}
+/// How soon changes on the desktop have to show through the glass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Pace {
+    Panel,
+    /// So much blur that nobody can see single pictures of a film.
+    Window,
+    /// To save power.
+    Calm,
+}
+/// Fast screens show each picture several times, so that a mouse move does not
+/// cost twice or four times as much there. The result stays around 60 a second.
+fn stride(hertz: u32) -> u32 {
+    ((hertz as f32 / 66.).round() as u32).max(1)
 }
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(unix, allow(dead_code))]
@@ -74,6 +94,11 @@ struct Place {
     pane: Rect,
     /// The tray icon, when the panel can flow out of it.
     icon: Option<Rect>,
+    /// The window corner on the screen, in pixels.
+    corner: Option<Vec2>,
+    /// Pixels in one point.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    scale: f32,
     /// What was on the screen behind the window.
     #[cfg_attr(unix, allow(dead_code))]
     behind: Option<glass::Shot>,
@@ -99,6 +124,8 @@ struct MapState {
     fresh: HashSet<String>,
     ghosts: Vec<(Pos2, String, Instant)>,
     seen: HashMap<String, (Pos2, String)>,
+    /// Where the chosen port and its device are in the window.
+    mark: Option<Rect>,
 }
 impl Default for MapState {
     fn default() -> Self {
@@ -119,6 +146,7 @@ impl Default for MapState {
             fresh: HashSet::new(),
             ghosts: vec![],
             seen: HashMap::new(),
+            mark: None,
         }
     }
 }
@@ -133,11 +161,19 @@ struct Consent {
     typed: String,
     checked: bool,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Mode {
+    #[default]
+    Drive,
+    Health,
+    Cable,
+    Gear,
+}
 #[derive(Default)]
 struct Bench {
     target: String,
     profile: Profile,
-    cables: bool,
+    mode: Mode,
     consent: Option<Consent>,
     active: Option<(TestTarget, Arc<AtomicBool>)>,
     samples: Vec<Sample>,
@@ -154,17 +190,22 @@ struct Notice {
 #[derive(Clone)]
 enum Deed {
     Reveal(std::path::PathBuf),
-    Eject {
-        instance: String,
-        name: String,
-        drives: Vec<String>,
-    },
+    Eject(Eject),
 }
 struct Toast {
     port: String,
     title: String,
     body: String,
     test: bool,
+}
+/// A device in the menu of the tray icon.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Line {
+    port: String,
+    text: String,
+    /// Slower than it could be, or not working.
+    odd: bool,
 }
 #[derive(Clone, Copy)]
 struct Lang(bool);
@@ -204,6 +245,10 @@ struct App {
     case: bool,
     bench: Bench,
     cable: cable::State,
+    health: health::State,
+    gear: gear::State,
+    /// The list of ports to join with the chosen one is open.
+    joining: bool,
     req: Sender<Request>,
     mail: Mail,
     inbox: Receiver<Msg>,
@@ -213,10 +258,23 @@ struct App {
     place: Option<Place>,
     behind: Option<glass::Backdrop>,
     /// Whether the desktop is being followed, and calmly.
-    live: Option<bool>,
+    live: Option<Pace>,
     /// When it first showed through.
     shone: Option<Instant>,
     window_size: Option<Vec2>,
+    /// The panel is ready but out of sight, so that a click only has to show it.
+    parked: bool,
+    /// Whether a panel can wait like that. Not after the system refused it.
+    parking: bool,
+    /// Frames that the waiting panel still draws, so that its pictures and
+    /// letters are on the graphics card before anyone looks.
+    warm: u8,
+    /// When the last frame began.
+    drawn: Instant,
+    /// How long that frame waited on purpose.
+    rested: Duration,
+    /// The frame that may be seen first.
+    reveal: u64,
     pinned: bool,
     quit: bool,
     /// Bring the open window to the front.
@@ -227,7 +285,11 @@ struct App {
     notice: Option<Notice>,
     toast: Option<Toast>,
     plot: Option<bench::Plot>,
+    needs: Rc<RefCell<pump::Needs>>,
     recent: String,
+    tour: Option<tour::Tour>,
+    /// Changes since this version are on show.
+    news: Option<String>,
 }
 impl App {
     fn new(
@@ -268,6 +330,9 @@ impl App {
             case: false,
             bench: Bench::default(),
             cable: cable::State::default(),
+            health: health::State::default(),
+            gear: gear::State::default(),
+            joining: false,
             req,
             mail,
             inbox,
@@ -279,6 +344,12 @@ impl App {
             live: None,
             shone: None,
             window_size: None,
+            parked: false,
+            parking: platform::parks(),
+            warm: 0,
+            drawn: Instant::now(),
+            rested: Duration::ZERO,
+            reveal: 0,
             pinned: false,
             quit: false,
             raise: false,
@@ -288,8 +359,18 @@ impl App {
             notice: None,
             toast: None,
             plot: None,
+            needs: Rc::default(),
             recent: String::new(),
+            tour: None,
+            news: None,
         };
+        // Without glass there was no first question to answer, but there is data.
+        let used = app.settings.welcomed
+            || !app.log.is_empty()
+            || !app.history.is_empty()
+            || !app.labels.is_empty();
+        tour::recall(&mut app.settings, used);
+        app.saved = app.settings.clone();
         if app.store.is_none() && !cfg!(test) {
             app.say(lang.t(
                 "Local storage is unavailable. Changes last until you close the app.",
@@ -316,8 +397,17 @@ impl App {
     fn motion(&self) -> bool {
         self.settings.motion && self.effects.0
     }
+    /// A panel or notification without a picture of the desktop, on a system
+    /// that lets the real one show around it.
+    fn floats(&self) -> bool {
+        platform::SHEER
+            && self.behind.is_none()
+            && !self.demo
+            && matches!(self.surface, Some(Surface::Panel | Surface::Toast))
+    }
     fn finish(&self) -> Finish {
         match self.settings.quality {
+            _ if self.floats() => Finish::Flat,
             Quality::Flat => Finish::Flat,
             Quality::Matte => Finish::Matte,
             Quality::Glass => Finish::Glass,
@@ -336,6 +426,7 @@ impl App {
     fn select(&mut self, key: &str) {
         if self.select != key {
             self.technical = self.settings.expert;
+            self.joining = false;
         }
         self.map.reveal = true;
         self.select = key.into();
@@ -401,8 +492,23 @@ impl App {
         }
         let level = self.level();
         if self.tray {
-            platform::status(level)
+            platform::status(level, || self.lines())
         }
+    }
+    /// Every device in a few words, for menus that the system draws.
+    fn lines(&self) -> Vec<Line> {
+        let ports = self.snap.ports().into_iter();
+        ports
+            .filter_map(|p| {
+                let d = p.device.as_ref()?;
+                let slow = self.advice.iter().any(|a| a.subject() == p.key);
+                Some(Line {
+                    port: p.key.clone(),
+                    text: format!("{}  {}", d.id.name, self.lang.link(d)),
+                    odd: slow || d.failed(),
+                })
+            })
+            .collect()
     }
     /// Badge of the tray icon: 0 fine, 1 slower than possible, 2 failed.
     fn level(&self) -> u8 {
@@ -413,7 +519,73 @@ impl App {
             u8::from(!self.advice.is_empty())
         }
     }
-    fn scanned(&mut self, capture: Arc<Capture>, snap: Arc<Snapshot>) {
+    /// Make one socket of the ports that the owner of the computer joined.
+    fn unite(&self, snap: &mut Arc<Snapshot>) {
+        for (key, label) in &self.labels {
+            if let Some(other) = &label.pair {
+                Arc::make_mut(snap).unite(key, other);
+            }
+        }
+    }
+    /// Join two ports to one socket, or with None split them again.
+    fn pair(&mut self, one: &str, two: Option<&str>) {
+        let number = |k: &str| self.snap.find(k).map(|p| p.number);
+        // The lower number owns the key, as with pairs from the firmware.
+        let (own, other) = match two {
+            Some(two) if number(two) < number(one) => (two, Some(one)),
+            _ => (one, two),
+        };
+        let mut label = self.labels.get(own).cloned().unwrap_or_default();
+        label.pair = other.map(str::to_owned);
+        if let Some(name) = other.and_then(|k| self.labels.get(k)).map(|l| &l.name)
+            && label.name.is_empty()
+        {
+            label.name = name.clone()
+        }
+        let (own, other) = (own.to_owned(), other.map(str::to_owned));
+        self.label_port(&own, label);
+        self.joining = false;
+        let Some(capture) = self.capture.clone() else {
+            return;
+        };
+        let mut snap = Arc::new(capture.decode(self.snap.generation));
+        self.unite(&mut snap);
+        self.snap = snap;
+        // They are stored by port, and the devices may have another one now.
+        self.details.clear();
+        self.facts();
+        self.enrich();
+        self.ask_fast();
+        if other.is_some_and(|k| k == self.select) || self.snap.find(&self.select).is_none() {
+            self.select.clear()
+        }
+        self.select(&own);
+        let ports: HashSet<_> = self.snap.ports().iter().map(|p| p.key.clone()).collect();
+        self.map.seen.retain(|k, _| ports.contains(k));
+    }
+    /// Unix reads details during the scan.
+    fn facts(&mut self) {
+        for p in self.snap.ports() {
+            if let Some(f) = p.device.as_ref().and_then(|d| d.id.facts.as_ref()) {
+                self.details.insert(p.key.clone(), f.clone());
+            }
+        }
+    }
+    /// Details of devices that the port assistant needs to know better.
+    fn ask_fast(&self) {
+        for p in self.snap.ports() {
+            let Some(d) = &p.device else { continue };
+            let hungry = d.hub.as_ref().is_some_and(|h| h.bus_powered);
+            if d.speed >= usb_core::Speed::Super {
+                self.ask_details(&p.key)
+            }
+            for child in d.hub.iter().filter(|_| hungry).flat_map(|h| &h.ports) {
+                self.ask_details(&child.key)
+            }
+        }
+    }
+    fn scanned(&mut self, capture: Arc<Capture>, mut snap: Arc<Snapshot>) {
+        self.unite(&mut snap);
         let first = self.snap.generation == 0;
         let old = std::mem::replace(&mut self.snap, snap);
         let diff = self.snap.diff(&old);
@@ -421,12 +593,7 @@ impl App {
         for k in diff.added.iter().chain(&diff.removed).chain(&diff.changed) {
             self.details.remove(k);
         }
-        for p in self.snap.ports() {
-            // Unix reads details during the scan.
-            if let Some(f) = p.device.as_ref().and_then(|d| d.id.facts.as_ref()) {
-                self.details.insert(p.key.clone(), f.clone());
-            }
-        }
+        self.facts();
         self.enrich();
         if first {
             self.map.fit = true;
@@ -439,17 +606,7 @@ impl App {
                 }
             }
         }
-        let snap = self.snap.clone();
-        for p in snap.ports() {
-            let Some(d) = &p.device else { continue };
-            let hungry = d.hub.as_ref().is_some_and(|h| h.bus_powered);
-            if d.speed >= usb_core::Speed::Super {
-                self.ask_details(&p.key)
-            }
-            for child in d.hub.iter().filter(|_| hungry).flat_map(|h| &h.ports) {
-                self.ask_details(&child.key)
-            }
-        }
+        self.ask_fast();
         let gone = self
             .snap
             .find(&self.select)
@@ -591,6 +748,9 @@ impl App {
             && !self.quit
             && platform::accepts_toast()
         {
+            if platform::tell(&t, l.offer(t.test)) {
+                return;
+            }
             self.toast = Some(t);
             self.opened = Instant::now();
             self.want = Some(Surface::Toast);
@@ -600,6 +760,12 @@ impl App {
         let l = self.lang;
         match msg {
             Msg::Scan(c, s) => self.scanned(c, s),
+            Msg::Free(all) => {
+                let snap = Arc::make_mut(&mut self.snap);
+                for (drive, free) in all {
+                    snap.set_free(&drive, free)
+                }
+            }
             Msg::Details(g, k, d) => {
                 if g == self.snap.generation {
                     self.details.insert(k, d);
@@ -634,16 +800,15 @@ impl App {
                 }
                 let _ = self.req.send(Request::Refresh);
             }
-            Msg::Ejected(name) => self.say(match l.0 {
-                true => format!("{name}: możesz odłączyć."),
-                false => format!("{name} can be unplugged."),
+            Msg::Health(key, answer) => self.health_arrived(key, *answer),
+            Msg::Ejected(Eject { name, card, .. }) => self.say(match (l.0, card) {
+                (true, true) => format!("{name}: możesz wyjąć kartę."),
+                (true, false) => format!("{name}: możesz odłączyć."),
+                (false, true) => format!("{name}: you can take the card out."),
+                (false, false) => format!("{name} can be unplugged."),
             }),
-            Msg::Busy {
-                instance,
-                name,
-                drives,
-                programs,
-            } => {
+            Msg::Busy(eject, programs) => {
+                let name = &eject.name;
                 let mut text = if programs.is_empty() {
                     match l.0 {
                         true => format!("{name} jest w użyciu. Zamknij pliki z tego nośnika."),
@@ -662,18 +827,12 @@ impl App {
                 let again = l.t("Try again", "Spróbuj ponownie").into();
                 self.say(text);
                 if let Some(n) = &mut self.notice {
-                    n.action = Some((
-                        again,
-                        Deed::Eject {
-                            instance,
-                            name,
-                            drives,
-                        },
-                    ))
+                    n.action = Some((again, Deed::Eject(eject)))
                 }
             }
             Msg::Error(e) => self.trouble(e),
             Msg::Do(a) => self.act(a),
+            Msg::Answer(port, test) => self.answer(&port, test),
         }
     }
     /// Open the full window, or bring it back from behind others.
@@ -681,6 +840,15 @@ impl App {
         self.page = page;
         self.want = Some(Surface::Window);
         self.raise = true;
+    }
+    /// The button of a notification, or a device in the menu.
+    fn answer(&mut self, port: &str, test: bool) {
+        if test {
+            self.open_test(port)
+        } else {
+            self.select(port);
+            self.act(Action::Map)
+        }
     }
     fn act(&mut self, a: Action) {
         if self.quit {
@@ -692,7 +860,9 @@ impl App {
                 let just = self
                     .closed
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(300));
-                if self.surface == Some(Surface::Panel) {
+                if !platform::panels() {
+                    self.open_window(self.page)
+                } else if self.surface == Some(Surface::Panel) {
                     self.want = None
                 } else if !just {
                     self.want = Some(Surface::Panel)
@@ -739,7 +909,7 @@ impl App {
             self.bench.result = None;
             self.bench.error = None;
         }
-        self.bench.cables = false;
+        self.bench.mode = Mode::Drive;
         self.open_window(Page::Bench);
     }
     fn can_eject(&self, d: &usb_core::Device) -> bool {
@@ -749,46 +919,39 @@ impl App {
             && !d.id.volumes.is_empty()
             && !d.id.volumes.iter().any(|v| v.system)
     }
+    /// What to call that on a button.
+    fn eject_name(&self, d: &usb_core::Device) -> &'static str {
+        if d.slotted() {
+            self.lang.t("Eject the card", "Wysuń kartę")
+        } else {
+            self.lang.t("Eject safely", "Wysuń bezpiecznie")
+        }
+    }
     fn eject(&mut self, d: &usb_core::Device) {
         if !self.can_eject(d) {
             return;
         }
-        let instance = d.id.instance.clone();
-        let name = d.id.name.clone();
-        let drives = d.id.volumes.iter().map(|v| v.drive.clone()).collect();
+        let eject = Eject {
+            instance: d.id.instance.clone(),
+            name: d.id.name.clone(),
+            drives: d.id.volumes.iter().map(|v| v.drive.clone()).collect(),
+            card: d.slotted(),
+        };
         if self.demo {
             let programs = vec!["Word".into(), self.lang.t("Photos", "Zdjęcia").into()];
-            self.receive(Msg::Busy {
-                instance,
-                name,
-                drives,
-                programs,
-            });
+            self.receive(Msg::Busy(eject, programs));
         } else {
-            let _ = self.req.send(Request::Eject {
-                instance,
-                name,
-                drives,
-            });
+            let _ = self.req.send(Request::Eject(eject));
         }
     }
     fn deed(&mut self, deed: Deed) {
         match deed {
             Deed::Reveal(path) => platform::reveal(&path),
-            Deed::Eject { .. } if self.demo => {
+            Deed::Eject(eject) => {
                 self.notice = None;
-            }
-            Deed::Eject {
-                instance,
-                name,
-                drives,
-            } => {
-                self.notice = None;
-                let _ = self.req.send(Request::Eject {
-                    instance,
-                    name,
-                    drives,
-                });
+                if !self.demo {
+                    let _ = self.req.send(Request::Eject(eject));
+                }
             }
         }
     }
@@ -820,7 +983,11 @@ impl App {
         }
     }
     /// Block until a window is wanted. None means the app is done.
-    fn next(&mut self, gpu: &mut Option<platform::Gpu>) -> Option<Surface> {
+    fn next(
+        &mut self,
+        gpu: &mut Option<platform::Gpu>,
+        events: &mut pump::Events,
+    ) -> Option<Surface> {
         loop {
             if self.quit && self.bench.active.is_none() {
                 return None;
@@ -831,14 +998,23 @@ impl App {
             if !self.tray && !self.quit {
                 return None;
             }
+            if self.parking && !self.quit {
+                if let Ok(m) = self.inbox.try_recv() {
+                    self.receive(m);
+                    continue;
+                }
+                self.parked = true;
+                self.warm = 3;
+                return Some(Surface::Panel);
+            }
             // Keep the GPU device for a moment so that reopening is instant.
             let msg = match gpu {
                 Some(_) => {
                     let since = self.closed.map_or(Duration::MAX, |t| t.elapsed());
                     let left = Duration::from_secs(30).saturating_sub(since);
-                    platform::wait(&self.inbox, Some(left))
+                    platform::wait(events, &self.inbox, Some(left))
                 }
-                None => platform::wait(&self.inbox, None),
+                None => platform::wait(events, &self.inbox, None),
             };
             match msg {
                 Ok(m) => self.receive(m),
@@ -861,6 +1037,19 @@ impl App {
             .as_ref()
             .zip(self.place.as_ref().and_then(|p| p.behind.as_ref()))
             .map(|(e, shot)| e.backdrop(None, shot));
+        if let Ok(mut w) = self.mail.window.lock() {
+            *w = Some(cc.egui_ctx.clone())
+        }
+        self.needs.borrow_mut().ctx = Some(cc.egui_ctx.clone());
+        if self.parked {
+            self.effects = platform::effects()
+        } else {
+            self.reveal = 4;
+            self.open(&cc.egui_ctx, surface)
+        }
+    }
+    /// The window is about to be seen.
+    fn open(&mut self, ctx: &Context, surface: Surface) {
         self.effects = platform::effects();
         self.surface = Some(surface);
         self.map.pulse = Instant::now();
@@ -871,34 +1060,103 @@ impl App {
             self.pick()
         }
         if surface != Surface::Toast {
-            cc.egui_ctx.send_viewport_cmd(Cmd::Focus)
-        }
-        if let Ok(mut w) = self.mail.window.lock() {
-            *w = Some(cc.egui_ctx.clone())
+            ctx.send_viewport_cmd(Cmd::Focus)
         }
     }
-    fn detach(&mut self) {
-        if let Ok(mut w) = self.mail.window.lock() {
-            *w = None
+    /// Learn how long the last frame took, to choose the glass for it. Waiting
+    /// for a fast screen is no sign of a slow computer.
+    fn took(&mut self, seconds: f32) {
+        let work = (seconds - self.rested.as_secs_f32()).max(0.);
+        self.frame_ms = self.frame_ms * 0.95 + work * 1000. * 0.05
+    }
+    /// Wait until it is worth drawing again, see `stride`.
+    fn rest(&mut self) {
+        let start = Instant::now();
+        // The first picture of a panel is never late.
+        if !self.parked
+            && !platform::covered()
+            && let Some(hertz) = platform::hertz()
+            && let n @ 2.. = stride(hertz)
+        {
+            // The screen itself does the rest, half a picture is enough room.
+            let gap = Duration::from_secs_f32((n as f32 - 0.5) / hertz as f32);
+            std::thread::sleep(gap.saturating_sub(self.drawn.elapsed()));
         }
-        self.engine = None;
-        self.behind = None;
+        self.drawn = Instant::now();
+        self.rested = self.drawn - start;
+    }
+    /// Put the waiting panel next to the tray icon. False if it has to be drawn
+    /// in another size first.
+    fn unpark(&mut self, ctx: &Context) -> bool {
+        let place = platform::place(Surface::Panel);
+        let same = platform::unpark();
+        self.behind = match (&self.engine, &place.behind) {
+            (Some(e), Some(shot)) => Some(e.backdrop(self.behind.take(), shot)),
+            _ => None,
+        };
+        self.place = Some(place);
+        self.parked = false;
+        self.open(ctx, Surface::Panel);
+        self.reveal = ctx.cumulative_frame_nr() + if same { 1 } else { 2 };
+        ctx.request_repaint();
+        same
+    }
+    /// Take the panel out of sight, but keep it for the next click.
+    fn park(&mut self) {
+        platform::park();
+        self.leave_view();
+        self.parked = true;
+    }
+    fn leave_view(&mut self) {
         self.live = None;
         self.shone = None;
-        self.place = None;
         self.surface = None;
         self.pinned = false;
         self.bench.consent = None;
+        self.gear.close();
         self.closed = Some(Instant::now());
+    }
+    /// Draw the panel once although nobody sees it.
+    fn rehearse(&mut self, ctx: &Context) {
+        self.warm -= 1;
+        ctx.request_repaint();
+        self.dress(ctx);
+        let chosen = self.select.clone();
+        self.pick();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| self.panel(ui));
+        self.select = chosen;
+    }
+    fn detach(&mut self) {
+        // The settings start the tour again, so closing the window is an answer.
+        if self.guided() {
+            self.end_tour();
+            self.commit()
+        }
+        if let Ok(mut w) = self.mail.window.lock() {
+            *w = None
+        }
+        self.needs.take();
+        self.engine = None;
+        self.behind = None;
+        self.place = None;
+        self.parked = false;
+        self.leave_view();
     }
     /// Keep the picture of the desktop under the glass up to date.
     fn follow(&mut self) {
         let through = self.surface != Some(Surface::Window) || self.settings.clarity > 0;
         let on = through && self.finish() != Finish::Flat;
-        let want = on.then_some(self.finish() == Finish::Matte);
+        let pace = match self.surface {
+            _ if self.finish() == Finish::Matte => Pace::Calm,
+            Some(Surface::Window) => Pace::Window,
+            _ => Pace::Panel,
+        };
+        let want = on.then_some(pace);
         if self.live != want {
             self.live = want;
-            platform::live(on, want == Some(true), &self.mail);
+            platform::live(on, pace, &self.mail);
             if !on && self.surface == Some(Surface::Window) {
                 self.behind = None;
                 self.shone = None;
@@ -912,10 +1170,38 @@ impl App {
         }
     }
     fn frame(&mut self, ctx: &Context) {
+        if platform::covered() {
+            // The first picture of a new window was drawn while it was hidden,
+            // and others can still wait for the screen.
+            if ctx.cumulative_frame_nr() >= self.reveal {
+                if let Some(e) = &self.engine {
+                    e.finish()
+                }
+                platform::uncover()
+            } else {
+                ctx.request_repaint()
+            }
+        }
         while let Ok(m) = self.inbox.try_recv() {
+            if self.parked && matches!(m, Msg::Scan(..)) {
+                self.warm = 2
+            }
             self.receive(m)
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.want == self.surface {
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        // On a graphics device that is gone the window can only be replaced.
+        if self.parked && !self.quit && !closing && !platform::lost() {
+            if self.want.is_none() {
+                if self.warm > 0 {
+                    self.rehearse(ctx)
+                }
+                return;
+            }
+            if self.want == Some(Surface::Panel) && !self.unpark(ctx) {
+                return;
+            }
+        }
+        if closing && !self.parked && self.want == self.surface {
             // Alt+F4 or the title bar button of the system.
             if self.tray {
                 self.want = None
@@ -923,7 +1209,11 @@ impl App {
                 self.leave()
             }
         }
-        if self.want != self.surface {
+        if self.want != self.surface || self.parked {
+            let keep = self.surface == Some(Surface::Panel) && self.tray && self.parking;
+            if keep && self.want.is_none() && !self.quit && !closing {
+                return self.park();
+            }
             if self.quit && self.bench.active.is_some() {
                 ctx.send_viewport_cmd(Cmd::CancelClose);
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -957,15 +1247,54 @@ impl App {
                 ctx.request_repaint();
             }
             self.focused |= focus;
+            // Nobody can focus a window before it is on the screen, and some
+            // desktops do not do it on their own.
+            if cfg!(unix) && !self.focused && self.opened.elapsed() < Duration::from_secs(1) {
+                ctx.send_viewport_cmd(Cmd::Focus);
+                platform::seize();
+                ctx.request_repaint_after(Duration::from_millis(30))
+            }
         }
+        self.gear_tick(ctx);
         self.follow();
+        self.dress(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| match self.surface {
+                Some(Surface::Panel) => self.panel(ui),
+                Some(Surface::Toast) => self.toast_view(ui),
+                _ => self.window(ui),
+            });
+        self.attend();
+        // While a slider is dragged there is nothing worth saving yet.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.commit()
+        }
+    }
+    /// Say which moves of the pointer matter now, see `pump`.
+    fn attend(&self) {
+        let mut needs = self.needs.borrow_mut();
+        let feel = self.testing() && self.gear.feels();
+        needs.reports = feel;
+        needs.all = feel || self.map.lens && self.page == Page::Map;
+        needs.places.clear();
+        if self.page == Page::Bench {
+            needs.places.extend(self.plot.as_ref().map(|p| p.area))
+        }
+    }
+    /// Light or dark.
+    fn dress(&mut self, ctx: &Context) {
         // Glass over a dark desktop is dark, whatever the rest of the system does.
         let over = self.behind.as_ref().map(|b| b.luma);
         let over = over.filter(|_| self.surface != Some(Surface::Window));
         ctx.set_theme(match (&self.settings.theme, over) {
             (Theme::System, Some(luma)) if luma < 0.45 => egui::ThemePreference::Dark,
             (Theme::System, Some(_)) => egui::ThemePreference::Light,
-            (Theme::System, None) => egui::ThemePreference::System,
+            (Theme::System, None) => match platform::dark() {
+                Some(true) => egui::ThemePreference::Dark,
+                Some(false) => egui::ThemePreference::Light,
+                None => egui::ThemePreference::System,
+            },
             (Theme::Dark, _) => egui::ThemePreference::Dark,
             (Theme::Light, _) => egui::ThemePreference::Light,
         });
@@ -982,23 +1311,14 @@ impl App {
             theme::apply(ctx, pal)
         }
         self.pal = pal;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| match self.surface {
-                Some(Surface::Panel) => self.panel(ui),
-                Some(Surface::Toast) => self.toast_view(ui),
-                _ => self.window(ui),
-            });
-        // While a slider is dragged there is nothing worth saving yet.
-        if !ctx.input(|i| i.pointer.any_down()) {
-            self.commit()
-        }
     }
     fn escape(&mut self) {
         if self.bench.consent.is_some() {
             self.bench.consent = None
         } else if self.greeting() {
             self.settings.welcomed = true
+        } else if self.guided() {
+            self.end_tour()
         } else if self.surface != Some(Surface::Window) {
             self.want = None
         } else if self.map.lens || self.map.filters {
@@ -1018,9 +1338,10 @@ impl eframe::App for View {
         if let Some(s) = frame.info().cpu_usage {
             // Creating the first pipelines says nothing about later frames.
             if ctx.cumulative_frame_nr() > 5 {
-                app.frame_ms = app.frame_ms * 0.95 + s * 1000. * 0.05
+                app.took(s)
             }
         }
+        app.rest();
         app.frame(ctx);
         if arg("--smoke-ui") {
             if ctx.cumulative_frame_nr() >= 3 {
@@ -1029,13 +1350,20 @@ impl eframe::App for View {
             ctx.request_repaint()
         }
     }
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        self.0.borrow_mut().gear_hook(ctx, raw)
+    }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        self.0.borrow().pal.paper.to_normalized_gamma_f32()
+        let app = self.0.borrow();
+        if app.floats() {
+            return [0.; 4];
+        }
+        app.pal.paper.to_normalized_gamma_f32()
     }
 }
-/// The tray icon with a coloured badge, drawn from distances.
-fn icon(level: u8) -> egui::IconData {
-    const N: i32 = 32;
+/// The tray icon with a coloured badge, drawn from distances on a grid of 32.
+fn icon(level: u8, n: u32) -> egui::IconData {
+    let unit = 32. / n as f32;
     let mut rgba = Vec::new();
     let line = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -1043,15 +1371,15 @@ fn icon(level: u8) -> egui::IconData {
         let t = t.clamp(0., 1.);
         (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
     };
-    for y in 0..N {
-        for x in 0..N {
-            let p = (x as f32 + 0.5, y as f32 + 0.5);
+    for y in 0..n {
+        for x in 0..n {
+            let p = ((x as f32 + 0.5) * unit, (y as f32 + 0.5) * unit);
             let q = |c: f32| ((c - 16.).abs() - 8.).max(0.);
-            let plate = (q(p.0).hypot(q(p.1)) - 8. + 0.5).clamp(0., 1.);
+            let plate = ((q(p.0).hypot(q(p.1)) - 8.) / unit + 0.5).clamp(0., 1.);
             let mut color = [30., 63., 216.];
             let mut alpha = 1. - plate;
             let mut paint = |d: f32, c: [f32; 3]| {
-                let t = (0.5 - d).clamp(0., 1.);
+                let t = (0.5 - d / unit).clamp(0., 1.);
                 for (a, b) in color.iter_mut().zip(c) {
                     *a += (b - *a) * t
                 }
@@ -1086,8 +1414,8 @@ fn icon(level: u8) -> egui::IconData {
     }
     egui::IconData {
         rgba,
-        width: N as u32,
-        height: N as u32,
+        width: n,
+        height: n,
     }
 }
 fn arg(flag: &str) -> bool {
@@ -1106,16 +1434,19 @@ fn self_test() -> Result<(), Box<dyn std::error::Error>> {
     if !c.warnings.is_empty() {
         return Err(c.warnings.join(", ").into());
     }
-    if arg("--demo") && (replay.volumes().len() != 2 || replay.advice(|_| None).len() != 1) {
+    if arg("--demo") && (replay.volumes().len() != 3 || replay.advice(|_| None).len() != 1) {
         return Err("demo data".into());
     }
-    if replay.roots.len() != c.roots.len() + c.native.len() || icon(0).rgba.len() != 4096 {
+    if replay.roots.len() != c.roots.len() + c.native.len() || icon(0, 32).rgba.len() != 4096 {
         return Err("decoder".into());
     }
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     platform::prepare();
+    if let Some(what) = value("--health") {
+        return health::helper(&what.to_string_lossy());
+    }
     if arg("--self-test") {
         return self_test();
     }
@@ -1155,13 +1486,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             polish,
             ..Default::default()
         });
+    let events = pump::events()?;
     let (mail, inbox) = Mail::new();
     let req = worker::spawn(mail.clone(), replay.clone());
     let mut app = App::new(settings, store, req, mail, inbox);
     app.replay = replay.is_some();
     app.demo = demo;
     if app.replay {
-        app.notice = None
+        app.notice = None;
+        app.settings.toured = true;
     }
     app.tray = (!app.replay || arg("--tray")) && platform::start(&app.mail, &app.settings);
     if arg("--background") && app.tray {
@@ -1175,7 +1508,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.receive(m)
         }
         demo::furnish(&mut app);
-        if let Some(k) = app.snap.volumes().last().map(|v| v.0.key.clone()) {
+        if let Some(k) = app.snap.volumes().get(1).map(|v| v.0.key.clone()) {
             app.select(&k)
         }
         match value("--effects").as_ref().and_then(|v| v.to_str()) {
@@ -1198,31 +1531,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.want = Some(Surface::Toast)
         }
         app.settings.welcomed = !arg("--welcome");
+        app.settings.toured = app.settings.welcomed;
+        if arg("--news") {
+            app.settings.seen = "0.1.0".into()
+        }
         app.saved = app.settings.clone();
     }
-    let done = run(Rc::new(RefCell::new(app)));
+    let done = run(Rc::new(RefCell::new(app)), events);
     platform::stop();
     done
 }
-fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
+fn run(app: Rc<RefCell<App>>, mut events: pump::Events) -> Result<(), Box<dyn std::error::Error>> {
     let mut gpu = None;
     let mut failed = false;
+    let needs = app.borrow().needs.clone();
     loop {
-        let Some(surface) = app.borrow_mut().next(&mut gpu) else {
+        let Some(surface) = app.borrow_mut().next(&mut gpu, &mut events) else {
             return Ok(());
         };
+        let hidden = app.borrow().parked;
         let place = (surface != Surface::Window).then(|| platform::place(surface));
         let mut view = egui::ViewportBuilder::default()
             .with_title("USBscape")
             .with_app_id("USBscape")
-            .with_icon(icon(0));
+            .with_icon(icon(0, 32));
         view = if let Some(p) = &place {
-            view.with_inner_size(p.size)
+            let view = view
+                .with_inner_size(p.size)
                 .with_resizable(false)
                 .with_decorations(false)
                 .with_taskbar(false)
                 .with_always_on_top()
-                .with_active(surface == Surface::Panel)
+                .with_active(surface == Surface::Panel && !hidden);
+            platform::popup(view, p)
         } else {
             // Small or strongly scaled screens cannot hold the usual minimum.
             let room = platform::room();
@@ -1241,19 +1582,26 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
         };
         app.borrow_mut().place = place;
         let shared = app.clone();
-        let result = eframe::run_native(
-            "USBscape",
+        let result = pump::show(
+            &mut events,
             options,
             Box::new(move |cc| {
                 let mut app = shared.borrow_mut();
-                platform::style(cc, surface);
+                platform::style(cc, surface, hidden);
                 app.attach(cc, surface);
                 drop(app);
                 Ok(Box::new(View(shared)))
             }),
+            needs.clone(),
         );
         platform::close();
         let mut app = app.borrow_mut();
+        if !hidden && result.is_ok() {
+            app.parking = platform::parks()
+        } else if app.parked && app.want.is_none() && (result.is_ok() || failed) {
+            // Closed by the system or refused twice. Open it on demand instead.
+            app.parking = false
+        }
         // The window can also be destroyed by the system.
         if result.is_ok() && app.want == app.surface {
             app.want = None;
@@ -1268,6 +1616,10 @@ fn run(app: Rc<RefCell<App>>) -> Result<(), Box<dyn std::error::Error>> {
             Err(_) if !failed => {
                 failed = true;
                 gpu = None;
+            }
+            Err(_) if hidden => {
+                failed = false;
+                app.parking = false
             }
             // The tray and a running test go on without a window.
             Err(e) if app.tray => {

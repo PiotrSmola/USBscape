@@ -10,7 +10,7 @@ impl App {
         if !self.desktop(ui, r) {
             if self.demo {
                 waves(p, r)
-            } else {
+            } else if !self.floats() {
                 p.rect_filled(r, 0, self.pal.paper);
             }
         }
@@ -18,6 +18,8 @@ impl App {
             size: r.size(),
             pane: r.shrink(24.),
             icon: None,
+            corner: None,
+            scale: 1.,
             behind: None,
         })
     }
@@ -29,7 +31,10 @@ impl App {
         // The panel grows out of a drop above the tray icon.
         let motion = self.motion();
         let id = Id::new("panel-grow");
-        if ctx.cumulative_frame_nr() < 2 && motion {
+        if self.parked {
+            set_spring(&ctx, id, 1000.);
+        } else if motion && (platform::covered() || ctx.cumulative_frame_nr() < 2) {
+            // It starts to grow with the first picture that can be seen.
             set_spring(&ctx, id, 0.);
         }
         let t = spring(&ctx, id, 1000., motion, 210., 24.).0 / 1000.;
@@ -76,6 +81,7 @@ impl App {
         let p = ui.painter().clone();
         let look = Look {
             floor: place.pane.bottom() + 12.,
+            reach: 24.,
             ..self.look(22., 34.)
         };
         pour(&p, self.engine.as_ref(), self.finish(), &blobs, &look);
@@ -225,7 +231,7 @@ impl App {
         let right = Rect::from_min_max(pos2(left.right() + 32., y), pos2(r.right(), foot - 34.));
         self.panel_device(ui, right);
         if self.tray || self.demo {
-            let s = l.t("Start with Windows", "Uruchamiaj z systemem");
+            let s = l.starts();
             toggle(
                 ui,
                 pos2(r.left(), foot),
@@ -296,12 +302,12 @@ impl App {
             let x = r.left() + depth as f32 * 22.;
             let mid = area.center().y;
             let at = rect(x, mid - 7., 31., 14.);
-            socket(p, at, Plugged::Plug(c), port.type_c, pal);
+            socket(p, at, Plugged::Plug(c), self.form(port), pal);
             let ink = if bad { pal.warn } else { pal.ink };
             let bold = on || bad;
             let speed = match on {
-                true => format!("{} ›", d.speed.label()),
-                false => d.speed.label().into(),
+                true => format!("{} ›", self.lang.link(d)),
+                false => self.lang.link(d).into(),
             };
             let c = if bold { ink } else { pal.sub };
             let w = right(p, pos2(area.right(), mid), &speed, 13., bold, c);
@@ -336,7 +342,7 @@ impl App {
         );
         let mut place = self.whereabouts(port, d);
         if let Some(v) = d.id.volumes.first() {
-            place += &format!(" · {} {}", l.t("free", "wolne"), l.size(v.free))
+            place += &format!(" · {}", v.fs)
         }
         cropped(
             &p,
@@ -365,6 +371,9 @@ impl App {
         );
         y += 60.;
         let drive = !d.id.volumes.is_empty();
+        if let Some(space) = d.id.space() {
+            y = self.room(&p, r, y - 8., "", space) + 4.;
+        }
         if let Some(t) = self.history.iter().find(|t| t.device == d.key()).cloned() {
             y = self.last_test(&p, r, y - 2., &t);
         } else {
@@ -395,7 +404,7 @@ impl App {
             self.open_test(&port.key)
         }
         if self.can_eject(d) {
-            let s = l.t("Eject safely", "Wysuń bezpiecznie");
+            let s = self.eject_name(d);
             let w = galley(&p, s, 13.5, true, pal.ink, 300.).size().x;
             let at = pos2(r.center().x - w * 0.5, area.bottom() + 26.);
             if link(ui, "panel-eject", at, s, pal.ink).clicked() {
@@ -410,7 +419,7 @@ impl App {
         self.capture(ui, 0, &[window]);
         let id = Id::new("toast-in");
         let motion = self.motion();
-        if ctx.cumulative_frame_nr() < 2 && motion {
+        if motion && (platform::covered() || ctx.cumulative_frame_nr() < 2) {
             set_spring(&ctx, id, 90.);
         }
         let off = spring(&ctx, id, 0., motion, 240., 23.).0;
@@ -461,19 +470,11 @@ impl App {
         if icon_button(ui, Icon::Close, close, l.t("Close", "Zamknij"), false, pal).clicked() {
             self.want = None
         }
-        let name = match test {
-            true => l.t("Test speed", "Testuj prędkość"),
-            false => l.t("Show on map", "Pokaż na mapie"),
-        };
+        let name = l.offer(test);
         let w = galley(&p, name, 13.5, true, pal.ink, 300.).size().x + 32.;
         let go = rect(r.left(), r.bottom() - 34., w, 34.);
         if primary(ui, "toast-go", go, name, pal) {
-            if test {
-                self.open_test(&key)
-            } else {
-                self.select(&key);
-                self.act(Action::Map)
-            }
+            self.answer(&key, test)
         }
         let at = pos2(go.right() + 18., go.center().y);
         if link(ui, "toast-no", at, l.t("Ignore", "Ignoruj"), pal.ink).clicked() {

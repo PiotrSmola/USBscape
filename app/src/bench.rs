@@ -1,4 +1,4 @@
-//! Speed test: options on the left, a verdict in plain words on the right.
+//! Tests of drives: options on the left, a verdict in plain words on the right.
 use crate::{art::*, glass::*, icons::*, theme::*, widgets::*, window::TOP, *};
 use disk_bench::{Grade, MIB, Phase, Report};
 use egui::*;
@@ -7,7 +7,7 @@ use usb_core::{Device, Port, Speed};
 /// Chart geometry of the last frame, for the lens that rides on the curve.
 #[derive(Clone)]
 pub struct Plot {
-    area: Rect,
+    pub area: Rect,
     time: f32,
     max: f32,
     samples: Vec<Sample>,
@@ -201,7 +201,12 @@ pub fn metrics(p: &Painter, r: Rect, report: &Report, speed: Speed, l: Lang, pal
     order.sort_by_key(|m| (m.block == 4096, std::cmp::Reverse(m.queue), m.write));
     let gap = 40.;
     let w = (r.width() - gap) * 0.5;
-    let top = speed.reference_mbs().max(0.1);
+    let best = report.metrics.iter().map(|m| m.mbs).fold(0.1, f64::max);
+    let top = match speed {
+        // Against each other when the link says nothing.
+        Speed::Unknown => best * 1.1,
+        s => s.reference_mbs(),
+    };
     let mut y = r.top();
     for pair in order.chunks(2).take(2) {
         let main = pair[0].block != 4096;
@@ -331,6 +336,12 @@ pub fn verdict(t: &Record, max: Option<Speed>, l: Lang) -> Verdict {
             "Wszystko, co zostało zapisane, wróciło bez zmian.",
         )
         .into()
+    } else if t.speed == Speed::Unknown {
+        l.t(
+            "The system does not report how fast this connection can be, so there is no limit to compare with.",
+            "System nie podaje, ile potrafi to złącze, więc nie ma do czego porównać wyniku.",
+        )
+        .into()
     } else if matches!(r.grade(t.speed), Grade::Average | Grade::Slow) {
         l.t(
             "The link has room to spare, so the drive itself sets the pace.",
@@ -378,12 +389,16 @@ pub fn headline(p: &Painter, r: Rect, y: f32, v: &Verdict, pal: Palette) -> f32 
 impl App {
     pub fn bench_view(&mut self, ui: &mut Ui, r: Rect) {
         let snap = self.snap.clone();
-        let volumes = snap.volumes();
+        let mut volumes = snap.volumes();
+        if self.bench.mode == Mode::Cable {
+            // Nothing to compare in a slot without a cable.
+            volumes.retain(|v| !v.0.slot())
+        }
         if !volumes.iter().any(|v| v.2.guid == self.bench.target)
             && let Some(v) = volumes.first()
             && self.bench.active.is_none()
             // While cables are swapped the drive is away for a moment.
-            && (!self.bench.cables || self.bench.target.is_empty())
+            && (self.bench.mode != Mode::Cable || self.bench.target.is_empty())
         {
             self.bench.target = v.2.guid.clone()
         }
@@ -399,11 +414,34 @@ impl App {
             pos2(r.right() - if wide { 56. } else { 26. }, r.bottom()),
         );
         self.plot = None;
+        if self.bench.mode == Mode::Gear {
+            self.gear_options(ui, left);
+            return self.gear_view(ui, right);
+        }
+        if self.bench.mode == Mode::Health {
+            self.health_options(ui, left);
+            return self.health_view(ui, right);
+        }
         self.bench_options(ui, left, &volumes);
-        if self.bench.cables {
+        if self.bench.mode == Mode::Cable {
             self.cable_view(ui, right)
         } else {
             self.bench_result(ui, right, &volumes)
+        }
+    }
+    /// What to test. Nothing changes while a test runs.
+    pub fn modes(&mut self, ui: &Ui, at: Pos2) {
+        let l = self.lang;
+        let modes = [
+            (Mode::Drive, l.t("Drives", "Nośniki")),
+            (Mode::Health, l.t("Health", "Stan")),
+            (Mode::Cable, l.t("Cables", "Kable")),
+            (Mode::Gear, l.t("Peripherals", "Peryferia")),
+        ];
+        let mut mode = self.bench.mode;
+        words(ui, "bench-mode", at, &mut mode, &modes, self.pal);
+        if self.bench.active.is_none() {
+            self.bench.mode = mode
         }
     }
     fn bench_options(&mut self, ui: &mut Ui, r: Rect, volumes: &[(&Port, &Device, &Volume)]) {
@@ -414,22 +452,7 @@ impl App {
         scroll(ui, "options", list, |ui, r| {
             let p = ui.painter().clone();
             let mut y = r.top() + 15.;
-            let modes = [
-                (false, l.t("Drive", "Nośnik")),
-                (true, l.t("Compare cables", "Porównaj kable")),
-            ];
-            let mut cables = self.bench.cables;
-            words(
-                ui,
-                "bench-mode",
-                pos2(r.left(), y),
-                &mut cables,
-                &modes,
-                pal,
-            );
-            if !running {
-                self.bench.cables = cables
-            }
+            self.modes(ui, pos2(r.left(), y));
             y += 30.;
             if volumes.is_empty() {
                 let s = l.t(
@@ -448,29 +471,24 @@ impl App {
                     );
             }
             for (_, d, v) in volumes {
+                let free = format!("{} {}", l.t("free", "wolne"), l.size(v.free));
                 let (note, c) = if d.limited() {
                     let s = format!(
-                        "{} {}, {} {}",
-                        l.t("link", "łącze"),
+                        "{free}, {} {} {}",
                         d.speed.label(),
-                        l.t("can do", "potrafi"),
+                        l.t("of", "z"),
                         d.max_speed.label()
                     );
                     (s, pal.warn)
                 } else {
-                    let free = l.t("free", "wolne");
-                    let s = format!(
-                        "{} {}, {free} {}",
-                        l.t("link", "łącze"),
-                        d.speed.label(),
-                        l.size(v.free)
-                    );
+                    let s = format!("{free}, {}, {}", l.link(d), v.fs);
                     (s, pal.sub)
                 };
                 let name = format!("{}  {}", d.id.name, v.drive);
                 let on = v.guid == self.bench.target;
-                let area = rect(r.left(), y, r.width(), 58.);
+                let area = rect(r.left(), y, r.width(), 64.);
                 let text = area.with_min_x(area.left() + 58.);
+                let text = text.with_max_y(area.bottom() - 9.);
                 if choice(
                     ui,
                     ("drive", &v.guid),
@@ -487,9 +505,16 @@ impl App {
                     self.bench.error = None;
                 }
                 device(&p, d, area.left_center() + vec2(36., -1.), 58.);
-                y += 61.;
+                let bar = rect(
+                    text.left() + 14.,
+                    area.bottom() - 13.,
+                    text.width() - 28.,
+                    5.,
+                );
+                fullness(&p, bar, [v.free, v.total], pal);
+                y += 67.;
             }
-            if self.bench.cables {
+            if self.bench.mode == Mode::Cable {
                 y += 26.;
                 y = self.cable_options(ui, r, y);
                 return y - r.top();
@@ -600,7 +625,8 @@ impl App {
             );
             return;
         }
-        let name = if self.bench.cables {
+        let cables = self.bench.mode == Mode::Cable;
+        let name = if cables {
             l.t("Measure this cable", "Zmierz ten kabel")
         } else if self.history.iter().any(|t| t.device == d.key()) {
             l.t("Test again", "Testuj ponownie")
@@ -610,7 +636,7 @@ impl App {
         if !primary(ui, "start", r, name, pal) {
             return;
         }
-        let profile = if self.bench.cables {
+        let profile = if cables {
             Profile::Quick
         } else {
             self.bench.profile
@@ -619,7 +645,7 @@ impl App {
             _ if v.system => self.bench.error = Some(Failure::System),
             Err(e) => self.bench.error = Some(e),
             Ok(bytes) => {
-                self.cable.running = self.bench.cables;
+                self.cable.running = cables;
                 let record = Record {
                     device: d.key(),
                     port: p.key.clone(),

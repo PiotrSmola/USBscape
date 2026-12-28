@@ -42,12 +42,16 @@ jobs:
           mkdir out
           cp in/USBscape-Setup-Windows-x64/USBscape-Setup-*.exe out/
           (cd in/USBscape-Windows-x64 && zip -qr "../../out/USBscape-$version-portable-x64.zip" .)
-          cp in/USBscape-Linux-x64/*.tar.gz in/USBscape-macOS-universal/*.zip out/
+          cp in/USBscape-Linux-x64/* in/USBscape-macOS-universal/* out/
           cd out
           sha256sum * > SHA256SUMS
           setup=USBscape-Setup-$version-x64.exe
           jq -n --arg version "$version" --arg sha256 "$(sha256sum "$setup" | cut -d' ' -f1)" \
             --arg url "https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME/$setup" \
             '{version: $version, url: $url, sha256: $sha256}' > latest.json
-      - name: Create a draft release
-        run: gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "USBscape ${GITHUB_REF_NAME#v}" --generate-notes
+      - name: Create a draft release with its part of the changelog
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v version="$version" '/^## /{on = $2 == version; next} on' in/USBscape-Windows-x64/CHANGELOG.md > notes.md
+          grep -q . notes.md
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "USBscape $version" --notes-file notes.md

@@ -1,9 +1,10 @@
 //! All unsafe USB calls are confined here. No code on the GUI thread opens a hub.
 use super::*;
+use smart::{Data, Line, Reply};
 use std::{
     collections::HashMap,
     io,
-    mem::zeroed,
+    mem::{offset_of, zeroed},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::{null, null_mut},
     sync::mpsc::Sender,
@@ -12,7 +13,7 @@ use windows_sys::{
     Win32::{
         Devices::{DeviceAndDriverInstallation::*, Properties::*, Usb::*},
         Foundation::*,
-        Storage::FileSystem::*,
+        Storage::{FileSystem::*, IscsiDisc::*},
         System::{
             IO::*, Ioctl::*, RestartManager::*, SystemInformation::GetSystemWindowsDirectoryW,
             Threading::CreateEventW,
@@ -73,7 +74,11 @@ impl Handle {
             let mut n = 0;
             let len = buf.len() as u32;
             let p = buf.as_mut_ptr().cast::<std::ffi::c_void>();
-            let (input, input_len) = if op == IOCTL_STORAGE_GET_DEVICE_NUMBER {
+            let bare = [
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                IOCTL_DISK_GET_DRIVE_LAYOUT_EX,
+            ];
+            let (input, input_len) = if bare.contains(&op) {
                 (null(), 0)
             } else {
                 (p.cast_const(), len)
@@ -83,7 +88,12 @@ impl Handle {
                 if err != ERROR_IO_PENDING {
                     return Err(err);
                 }
-                if GetOverlappedResultEx(h, &ov, &mut n, 2000, 0) == 0 {
+                // A disk that sleeps has to wake up first.
+                let limit = match op {
+                    IOCTL_SCSI_PASS_THROUGH => 15_000,
+                    _ => 2000,
+                };
+                if GetOverlappedResultEx(h, &ov, &mut n, limit, 0) == 0 {
                     let err = code();
                     CancelIoEx(h, &ov);
                     GetOverlappedResult(h, &ov, &mut n, 1);
@@ -273,6 +283,60 @@ fn number(path: &str) -> Option<u32> {
     }
     dword(&b, 4).filter(|v| *v != u32::MAX)
 }
+/// The number that a volume has in the partition table of its disk.
+fn slot(drive: &str) -> Option<u32> {
+    let h = Handle::open(&format!(r"\\.\{drive}"), 0).ok()?;
+    let b = h.query(IOCTL_STORAGE_GET_DEVICE_NUMBER, 0, 12).ok()?;
+    dword(&b, 8)
+}
+/// Partitions of a disk that Windows gives no drive letter or cannot read.
+fn rest(disk: u32, volumes: &[Volume]) -> Vec<Partition> {
+    let path = format!(r"\\.\PhysicalDrive{disk}");
+    // The table itself needs no rights at all.
+    let table = Handle::open(&path, 0).ok().and_then(|h| {
+        h.query(IOCTL_DISK_GET_DRIVE_LAYOUT_EX, 0, 48 + 144 * 128)
+            .ok()
+    });
+    let on_disk = volumes.iter().filter(|v| v.disk == disk);
+    let known: Vec<_> = on_disk.filter_map(|v| slot(&v.drive)).collect();
+    let mut all = partition::layout(&table.unwrap_or_default());
+    all.retain(|e| !known.contains(&e.number));
+    // A disk without a table is one volume, and that one was just found.
+    if known.contains(&0) {
+        all.clear()
+    }
+    all.into_iter()
+        .map(|e| {
+            let part = format!(
+                r"\\?\GLOBALROOT\Device\Harddisk{disk}\Partition{}",
+                e.number
+            );
+            // Content can be read only by an administrator, except on some
+            // removable drives. Without it the kind from the table has to do.
+            let name = head(&part, 0).or_else(|| head(&path, e.start));
+            Partition {
+                fs: name.unwrap_or(e.kind).into(),
+                size: e.size,
+                label: String::new(),
+            }
+        })
+        .collect()
+}
+fn head(path: &str, start: u64) -> Option<&'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut b = vec![0; partition::HEAD];
+    f.read_exact(&mut b).ok()?;
+    partition::detect(&b)
+}
+/// Free and total bytes.
+pub fn free_space(drive: &str) -> Option<[u64; 2]> {
+    let root = wide(&format!("{drive}\\"));
+    let (mut free, mut total) = (0, 0);
+    let ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, null_mut()) };
+    (ok != 0).then_some([free, total])
+}
 pub fn volume_info(drive: &str) -> io::Result<Volume> {
     if drive.len() != 2 || !drive.as_bytes()[0].is_ascii_uppercase() || !drive.ends_with(':') {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -329,16 +393,48 @@ pub fn volume_info(drive: &str) -> io::Result<Volume> {
         system,
     })
 }
+/// Counts how often the medium in a drive was changed. None without a medium.
+fn medium(drive: &str) -> Option<u32> {
+    let handle = Handle::open(&format!(r"\\.\{drive}"), 0).ok()?;
+    let b = handle.query(IOCTL_STORAGE_CHECK_VERIFY2, 0, 4).ok()?;
+    Some(dword(&b, 0).unwrap_or_default())
+}
+/// Changes when a card comes or goes. No USB event tells about that.
+pub fn media(drives: &[String]) -> Vec<String> {
+    let state = |d: &String| format!("{d} {:?}", medium(d));
+    drives.iter().map(state).collect()
+}
+/// A disk in a slot for cards that is no USB device, and whether it can be one
+/// at all: storage soldered to the board is on the same bus.
+fn slotted(instance: &str, path: &str) -> bool {
+    let bus = || {
+        let handle = Handle::open(path, 0).ok()?;
+        let b = handle.query(IOCTL_STORAGE_QUERY_PROPERTY, 0, 1024).ok()?;
+        dword(&b, offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType))
+    };
+    instance.starts_with(r"PCISTOR\")
+        || instance.starts_with(r"SD\") && bus() != Some(BusTypeMmc as u32)
+}
 struct Inventory {
     nodes: HashMap<String, u32>,
     disks: HashMap<u32, u32>,
+    /// Device node and disk number of cards in a slot of the computer.
+    cards: Vec<(u32, u32)>,
     volumes: Vec<Volume>,
+    /// Drive letters without a medium behind them, by disk number.
+    empty: Vec<(u32, String)>,
+    parts: HashMap<u32, Vec<Partition>>,
 }
 impl Inventory {
     fn load() -> Self {
         let nodes = devnodes();
         let mut disks = HashMap::new();
+        let mut cards = Vec::new();
         for (dev, path) in interfaces(&GUID_DEVINTERFACE_DISK).unwrap_or_default() {
+            if slotted(&instance(dev), &path) {
+                cards.extend(number(&path).map(|n| (dev, n)));
+                continue;
+            }
             let mut parent = dev;
             for _ in 0..16 {
                 if instance(parent).starts_with("USB\\") {
@@ -352,8 +448,10 @@ impl Inventory {
                 }
             }
         }
-        let mut volumes = Vec::new();
-        if !disks.is_empty() {
+        let usb = disks.values().copied();
+        let ours: HashSet<u32> = cards.iter().map(|c| c.1).chain(usb).collect();
+        let (mut volumes, mut empty) = (Vec::new(), Vec::new());
+        if !ours.is_empty() {
             let mask = unsafe { GetLogicalDrives() };
             for (i, c) in ('A'..='Z').enumerate() {
                 if mask & (1 << i) == 0
@@ -364,19 +462,68 @@ impl Inventory {
                 {
                     continue;
                 }
-                if let Some(n) = number(&format!(r"\\.\{c}:"))
-                    && disks.values().any(|d| *d == n)
-                    && let Ok(v) = volume_info(&format!("{c}:"))
-                {
-                    volumes.push(v)
+                let drive = format!("{c}:");
+                let Some(n) = number(&format!(r"\\.\{drive}")).filter(|n| ours.contains(n)) else {
+                    continue;
+                };
+                match volume_info(&drive) {
+                    Ok(v) => volumes.push(v),
+                    // Unformatted is not the same as absent.
+                    Err(_) if medium(&drive).is_none() => empty.push((n, drive)),
+                    Err(_) => {}
                 }
             }
         }
+        let parts = ours.iter().map(|n| (*n, rest(*n, &volumes))).collect();
         Self {
             nodes,
             disks,
+            cards,
             volumes,
+            empty,
+            parts,
         }
+    }
+    /// Cards in the slots of the computer itself. A slot without one says nothing.
+    fn slots(&self) -> Vec<sd::Slot> {
+        let mut all: Vec<_> = self
+            .cards
+            .iter()
+            .filter(|(_, n)| !self.empty.iter().any(|e| e.0 == *n))
+            .map(|&(dev, n)| {
+                let instance = instance(dev);
+                let (maker, name) = sd::printed(&instance);
+                let size = Handle::open(&format!(r"\\.\PhysicalDrive{n}"), 0)
+                    .and_then(|h| h.query(IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 0, 256))
+                    .ok()
+                    .and_then(|b| {
+                        Some(u64::from(dword(&b, 24)?) | u64::from(dword(&b, 28)?) << 32)
+                    });
+                sd::Slot {
+                    name: if name.is_empty() { friendly(dev) } else { name },
+                    instance,
+                    maker,
+                    size: size.unwrap_or(0),
+                    volumes: self
+                        .volumes
+                        .iter()
+                        .filter(|v| v.disk == n)
+                        .cloned()
+                        .collect(),
+                    parts: self.parts.get(&n).cloned().unwrap_or_default(),
+                    disks: vec![n],
+                    ..Default::default()
+                }
+            })
+            .collect();
+        // Behind the last backslash is the place, which a card does not change.
+        all.sort_by(|a, b| {
+            a.instance
+                .rsplit('\\')
+                .next()
+                .cmp(&b.instance.rsplit('\\').next())
+        });
+        all
     }
     fn identity(&self, driver: &str, hub: bool) -> Identity {
         let Some(&dev) = self.nodes.get(&driver.to_ascii_uppercase()) else {
@@ -400,16 +547,27 @@ impl Inventory {
             return id;
         }
         let mut work = vec![dev];
+        let mut inputs = Vec::new();
         let mut seen = HashSet::new();
         while let Some(node) = work.pop() {
             if !seen.insert(node) || seen.len() > 128 {
                 break;
             }
+            let compatible = property(node, DEVPKEY_Device_CompatibleIds);
+            inputs.extend(kind::input_code(&instance(node), &compatible));
             if let Some(&n) = self.disks.get(&node) {
                 id.disks.push(n);
+                id.parts
+                    .extend(self.parts.get(&n).into_iter().flatten().cloned());
                 id.volumes
                     .extend(self.volumes.iter().filter(|v| v.disk == n).cloned());
+                let empty = self.empty.iter().filter(|e| e.0 == n);
+                id.empty.extend(empty.map(|e| e.1.clone()));
             }
+            // Sound endpoints are numbered by direction: 0 plays, 1 records.
+            let path = instance(node).to_ascii_uppercase();
+            id.plays |= path.starts_with(r"SWD\MMDEVAPI\{0.0.0.");
+            id.hears |= path.starts_with(r"SWD\MMDEVAPI\{0.0.1.");
             if node != dev {
                 let name = property(node, DEVPKEY_Device_FriendlyName);
                 let name = if name.is_empty() {
@@ -435,6 +593,9 @@ impl Inventory {
                 }
             }
         }
+        // Child nodes come in any order, the interface numbers do not.
+        inputs.sort_unstable();
+        id.codes = inputs.into_iter().map(|(_, code)| code).collect();
         id
     }
     fn scan(&self, hub: &mut RawHub, depth: u8) -> Result<(), u32> {
@@ -526,8 +687,12 @@ pub fn capture() -> Capture {
         if location.is_empty() {
             location = instance(dev)
         }
+        // The bus knows a controller only by its class. Maker and version are in
+        // the friendly name.
+        let name = property(dev, DEVPKEY_Device_FriendlyName);
         let mut root = RawHub {
-            name: friendly(dev),
+            name: if name.is_empty() { friendly(dev) } else { name },
+            instance: instance(dev),
             location: format!("{location}#USBROOT(0)"),
             ..Default::default()
         };
@@ -541,6 +706,7 @@ pub fn capture() -> Capture {
         output.roots.push(root);
     }
     output.native = thunderbolt::build(routers());
+    output.native.extend(sd::build(inv.slots()));
     output
 }
 pub fn details(port: &Port) -> Result<Details, u32> {
@@ -586,6 +752,81 @@ pub fn details(port: &Port) -> Result<Details, u32> {
         config,
     })
 }
+impl Line for Handle {
+    fn send(&mut self, command: &[u8], data: Data) -> Result<Reply, Cause> {
+        const SENSE: usize = size_of::<SCSI_PASS_THROUGH>();
+        const START: usize = (SENSE + 32).next_multiple_of(16);
+        let (direction, len) = match &data {
+            Data::None => (SCSI_IOCTL_DATA_UNSPECIFIED, 0),
+            Data::In(b) => (SCSI_IOCTL_DATA_IN, b.len()),
+            Data::Out(b) => (SCSI_IOCTL_DATA_OUT, b.len()),
+        };
+        let mut cdb = [0; 16];
+        cdb[..command.len()].copy_from_slice(command);
+        let head = SCSI_PASS_THROUGH {
+            Length: SENSE as _,
+            CdbLength: command.len() as _,
+            SenseInfoLength: 32,
+            DataIn: direction as _,
+            DataTransferLength: len as _,
+            TimeOutValue: 12,
+            DataBufferOffset: START,
+            SenseInfoOffset: SENSE as _,
+            Cdb: cdb,
+            ..unsafe { zeroed() }
+        };
+        let mut b = vec![0; START + len];
+        // SAFETY: The buffer is longer than the plain structure at its start.
+        unsafe {
+            b.as_mut_ptr()
+                .cast::<SCSI_PASS_THROUGH>()
+                .write_unaligned(head)
+        };
+        if let Data::Out(from) = &data {
+            b[START..].copy_from_slice(from)
+        }
+        let b = match self.ioctl(IOCTL_SCSI_PASS_THROUGH, b) {
+            Ok(b) => b,
+            Err(ERROR_ACCESS_DENIED) => return Err(Cause::Rights),
+            Err(
+                ERROR_FILE_NOT_FOUND
+                | ERROR_NO_SUCH_DEVICE
+                | ERROR_DEVICE_NOT_CONNECTED
+                | ERROR_DEV_NOT_EXIST,
+            ) => return Err(Cause::Gone),
+            // The chip or its driver knows no such command.
+            Err(_) => return Ok(Reply::default()),
+        };
+        if let Data::In(into) = data
+            && let Some(from) = b.get(START..)
+        {
+            let n = from.len().min(into.len());
+            into[..n].copy_from_slice(&from[..n])
+        }
+        Ok(Reply {
+            good: b.get(offset_of!(SCSI_PASS_THROUGH, ScsiStatus)) == Some(&0),
+            sense: b.get(SENSE..SENSE + 32).unwrap_or_default().into(),
+        })
+    }
+}
+/// What a disk tells about its condition. Asking needs an administrator.
+pub fn health(disk: u32, vid: u16, pid: u16) -> Result<Health, Cause> {
+    let path = format!(r"\\.\PhysicalDrive{disk}");
+    let failed = |e| match e {
+        ERROR_ACCESS_DENIED => Cause::Rights,
+        ERROR_FILE_NOT_FOUND => Cause::Gone,
+        e => Cause::System(io::Error::from_raw_os_error(e as _).to_string()),
+    };
+    let handle = Handle::open(&path, 0).map_err(failed)?;
+    let about = handle
+        .query(IOCTL_STORAGE_QUERY_PROPERTY, 0, 1024)
+        .map_err(failed)?;
+    if about.get(offset_of!(STORAGE_DEVICE_DESCRIPTOR, RemovableMedia)) == Some(&1) {
+        return Err(Cause::Stick);
+    }
+    let mut handle = Handle::open(&path, GENERIC_READ | GENERIC_WRITE).map_err(failed)?;
+    smart::read(&mut handle, vid, pid)
+}
 pub fn eject(instance_id: &str) -> Result<(), u32> {
     if !instance_id.starts_with("USB\\VID_") {
         return Err(ERROR_INVALID_DATA);
@@ -608,6 +849,40 @@ pub fn eject(instance_id: &str) -> Result<(), u32> {
                 rc
             })
         }
+    }
+}
+/// Let go of a card and leave its reader alone.
+pub fn eject_card(drives: &[String]) -> Result<(), u32> {
+    let open = |d: &String| {
+        if d.len() != 2 || !d.ends_with(':') {
+            return Err(ERROR_INVALID_DATA);
+        }
+        Handle::open(&format!(r"\\.\{d}"), GENERIC_READ | GENERIC_WRITE)
+    };
+    let all: Vec<_> = drives.iter().map(open).collect::<Result<_, _>>()?;
+    // Fails for as long as any program has a file open there.
+    let locked = |h: &Handle| {
+        let mut last = Ok(vec![]);
+        for _ in 0..10 {
+            last = h.ioctl(FSCTL_LOCK_VOLUME, vec![0; 8]);
+            if last.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        last
+    };
+    all.iter().try_for_each(|h| locked(h).map(drop))?;
+    for h in &all {
+        h.ioctl(FSCTL_DISMOUNT_VOLUME, vec![0; 8])?;
+        // Everything is written by now. Slots inside a computer may not know
+        // this request, their cards can be taken out all the same.
+        let _ = h.ioctl(IOCTL_STORAGE_EJECT_MEDIA, vec![0; 8]);
+    }
+    if all.is_empty() {
+        Err(ERROR_NOT_FOUND)
+    } else {
+        Ok(())
     }
 }
 /// Programs with open files on a drive, from Restart Manager. It works on file
@@ -741,7 +1016,6 @@ mod tests {
     use super::*;
     #[test]
     fn windows_sdk_layout() {
-        use std::mem::offset_of;
         assert_eq!(
             offset_of!(USB_NODE_CONNECTION_INFORMATION_EX, ConnectionStatus),
             31
@@ -753,6 +1027,8 @@ mod tests {
             14
         );
         assert_eq!(offset_of!(USB_DESCRIPTOR_REQUEST, Data), 12);
+        assert_eq!(offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType), 28);
+        assert_eq!(offset_of!(DISK_GEOMETRY_EX, DiskSize), 24);
     }
     #[test]
     fn restart_manager_names_this_process() {

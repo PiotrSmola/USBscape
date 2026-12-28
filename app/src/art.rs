@@ -9,16 +9,17 @@ macro_rules! art {
     ($($name:literal)*) => {
         fn file(name: &str) -> &'static [u8] {
             match name {
-                $($name => include_bytes!(concat!("../assets/art/", $name, ".png")),)*
-                _ => include_bytes!("../assets/art/other.png"),
+                $($name => include_bytes!(concat!("../assets/art/", $name, ".webp")),)*
+                _ => include_bytes!("../assets/art/other.webp"),
             }
         }
         #[cfg(test)]
         const ALL: &[&str] = &[$($name),*];
     };
 }
-art!("storage" "disk" "mouse" "keyboard" "gamepad" "video" "audio" "network" "bluetooth"
-    "serial" "hub" "phone" "printer" "port-a" "port-a3" "port-a-plug" "port-c"
+art!("storage" "disk" "mouse" "keyboard" "gamepad" "video" "audio" "microphone" "network" "bluetooth"
+    "serial" "hub" "phone" "printer" "wifi" "soundcard" "speaker" "instrument" "capture" "scanner"
+    "tablet" "display" "key" "lights" "reader" "card" "port-sd" "port-sd-plug" "port-a" "port-a3" "port-a-plug" "port-c"
     "port-c3" "port-c-plug");
 
 type Cache = HashMap<(&'static str, u32, bool), Option<TextureHandle>>;
@@ -65,6 +66,7 @@ fn put(p: &Painter, name: &'static str, c: Pos2, width: f32, tint: Color32) {
             cache.insert(key, made.clone());
         });
         // Glass that lies over it can only show it from the next frame on.
+        crate::glass::stale(p.ctx());
         p.ctx().request_repaint();
         made
     });
@@ -81,15 +83,35 @@ pub fn forget(ctx: &Context) {
 }
 /// A device as an object.
 pub fn device(p: &Painter, d: &Device, c: Pos2, width: f32) {
-    let name = match d.kind() {
-        Kind::Storage if icons::of(d) == icons::Icon::Disk => "disk",
+    if icons::of(d) == icons::Icon::Disk {
+        put(p, "disk", c, width, Color32::WHITE)
+    } else {
+        kind(p, d.kind(), c, width)
+    }
+}
+/// The usual look of such a device.
+pub fn kind(p: &Painter, kind: Kind, c: Pos2, width: f32) {
+    let name = match kind {
         Kind::Storage => "storage",
         Kind::Hub => "hub",
         Kind::Mouse => "mouse",
         Kind::Keyboard => "keyboard",
         Kind::Gamepad => "gamepad",
         Kind::Camera => "video",
+        Kind::Capture => "capture",
+        Kind::Speaker => "speaker",
+        Kind::SoundCard => "soundcard",
+        Kind::Instrument => "instrument",
+        Kind::Wifi => "wifi",
+        Kind::Scanner => "scanner",
+        Kind::Tablet => "tablet",
+        Kind::Display => "display",
+        Kind::Key => "key",
+        Kind::Lights => "lights",
+        Kind::Reader => "reader",
+        Kind::Card => "card",
         Kind::Audio => "audio",
+        Kind::Microphone => "microphone",
         Kind::Network => "network",
         Kind::Bluetooth => "bluetooth",
         Kind::Serial => "serial",
@@ -98,7 +120,21 @@ pub fn device(p: &Painter, d: &Device, c: Pos2, width: f32) {
         Kind::Other => "other",
     };
     // Tall things would look bigger than long ones of the same width.
-    let tall = matches!(name, "audio" | "phone" | "gamepad" | "bluetooth" | "video");
+    let tall = matches!(
+        name,
+        "audio"
+            | "microphone"
+            | "phone"
+            | "gamepad"
+            | "bluetooth"
+            | "video"
+            | "speaker"
+            | "lights"
+            | "scanner"
+            | "card"
+            | "reader"
+            | "wifi"
+    );
     let width = width * if tall { 0.82 } else { 1. };
     put(p, name, c, width, Color32::WHITE);
 }
@@ -114,27 +150,45 @@ pub enum Plugged {
     /// A plug, in the colour of its speed.
     Plug(Color32),
 }
-/// A USB-A or USB-C socket from the front, in the middle of `r`.
-pub fn socket(p: &Painter, r: Rect, plugged: Plugged, type_c: bool, pal: Palette) {
-    // Both kinds keep their real size next to each other as far as it is legible.
-    let w = r.width() * if type_c { 0.86 } else { 1. };
-    let h = w * if type_c { 3.42 / 9.2 } else { 5.96 / 13.34 };
+/// The shape of a socket.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    A,
+    C,
+    /// For memory cards.
+    Slot,
+}
+/// A socket from the front, in the middle of `r`.
+pub fn socket(p: &Painter, r: Rect, plugged: Plugged, form: Form, pal: Palette) {
+    // All keep their real size next to each other as far as it is legible.
+    let (w, h, round) = match form {
+        Form::A => (1., 5.96 / 13.34, 0.06),
+        Form::C => (0.86, 3.42 / 9.2, 0.5),
+        Form::Slot => (1.12, 4.7 / 26.4, 0.2),
+    };
+    let w = r.width() * w;
+    let h = w * h;
     if !pal.dark {
         // Polished steel is bright. On a bright background it needs an edge.
         let edge = Rect::from_center_size(r.center(), vec2(w * 0.955, h * 0.97));
-        let round = h * if type_c { 0.5 } else { 0.06 };
+        let round = h * round;
         let line = Stroke::new((h * 0.05).max(0.8), Color32::from_black_alpha(120));
         p.rect_stroke(edge, round, line, StrokeKind::Outside);
     }
-    let name = match (type_c, plugged) {
-        (false, Plugged::Nothing(true)) => "port-a3",
-        (false, _) => "port-a",
-        (true, Plugged::Nothing(true)) => "port-c3",
-        (true, _) => "port-c",
+    let name = match (form, plugged) {
+        (Form::A, Plugged::Nothing(true)) => "port-a3",
+        (Form::A, _) => "port-a",
+        (Form::C, Plugged::Nothing(true)) => "port-c3",
+        (Form::C, _) => "port-c",
+        (Form::Slot, _) => "port-sd",
     };
     put(p, name, r.center(), w, Color32::WHITE);
     if let Plugged::Plug(c) = plugged {
-        let name = if type_c { "port-c-plug" } else { "port-a-plug" };
+        let name = match form {
+            Form::A => "port-a-plug",
+            Form::C => "port-c-plug",
+            Form::Slot => "port-sd-plug",
+        };
         put(p, name, r.center(), w, c);
     }
 }

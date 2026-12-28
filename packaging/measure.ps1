@@ -25,7 +25,10 @@ $All = [System.Windows.Automation.TreeScope]::Descendants
 
 function Windows($p) {
   $own = New-Object System.Windows.Automation.PropertyCondition $UIA::ProcessIdProperty, $p.Id
-  @($UIA::RootElement.FindAll($Children, $own) | Where-Object { $_.Current.Name -eq "USBscape" })
+  # The panel that waits for the next click lies below the screen.
+  $floor = [System.Windows.Forms.SystemInformation]::VirtualScreen.Bottom
+  @($UIA::RootElement.FindAll($Children, $own) |
+    Where-Object { $_.Current.Name -eq "USBscape" -and $_.Current.BoundingRectangle.Top -lt $floor })
 }
 function Until($what, $seconds, $test) {
   $end = (Get-Date).AddSeconds($seconds)
